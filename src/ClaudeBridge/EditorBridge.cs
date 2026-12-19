@@ -77,6 +77,18 @@ public static class EditorBridge
             });
 
         object? energy = null;
+
+        // The game only refreshes this on some GUI events, so recalculate it for the current layout first
+        try
+        {
+            typeof(CellEditorComponent).GetMethod("CalculateEnergyAndCompoundBalance", Instance)?.Invoke(cell,
+                new object?[] { organelles.Organelles, cell.Membrane, null });
+        }
+        catch (Exception)
+        {
+            // Fall back to whatever the game last calculated
+        }
+
         if (typeof(CellEditorComponent).GetField("energyBalanceInfo", Instance)?.GetValue(cell) is
             EnergyBalanceInfoFull balance)
         {
