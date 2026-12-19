@@ -173,6 +173,10 @@ public static class EditorBridge
             hasNucleus = cell.HasNucleus,
             hexCount = organelles.HexCount,
             speed = Math.Round(cell.CalculateSpeed(), 2),
+            speedDisplayed = Math.Round(cell.CalculateSpeed() * 100, 1),
+            rotationDisplayed = Math.Round(
+                MicrobeInternalCalculations.RotationSpeedToUserReadableNumber(cell.CalculateRotationSpeed()), 1),
+            shape = ShapeInfo(organelles.Organelles),
             hitpoints = Math.Round(cell.CalculateHitpoints(), 1),
             negativeAtpProduction = negativeAtp,
             energy,
@@ -183,6 +187,43 @@ public static class EditorBridge
             membranes,
             autoEvoSummary = autoEvo,
             hint = "Hexes use axial coordinates (q, r). A new organelle must touch an existing one.",
+        };
+    }
+
+    /// <summary>
+    ///   Rough body shape: extent along the movement axis (r) versus sideways (q), and average distance from the
+    ///   centre (a big value means more rotational inertia, so slower turning)
+    /// </summary>
+    private static object ShapeInfo(IEnumerable<OrganelleTemplate> organelles)
+    {
+        int minR = int.MaxValue, maxR = int.MinValue, minQ = int.MaxValue, maxQ = int.MinValue;
+        double distSum = 0;
+        int count = 0;
+        foreach (var o in organelles)
+        {
+            foreach (var hex in o.RotatedHexes)
+            {
+                int hq = hex.Q + o.Position.Q, hr = hex.R + o.Position.R;
+                minR = Math.Min(minR, hr);
+                maxR = Math.Max(maxR, hr);
+                minQ = Math.Min(minQ, hq);
+                maxQ = Math.Max(maxQ, hq);
+            }
+
+            distSum += Hex.AxialToCartesian(o.Position).Length();
+            ++count;
+        }
+
+        if (count == 0)
+            return new { };
+
+        return new
+        {
+            lengthR = maxR - minR + 1,
+            widthQ = maxQ - minQ + 1,
+            averageCentreDistance = Math.Round(distSum / count, 2),
+            note = "the cell swims towards negative r; flagella work best at the back (positive r), " +
+                "cilia turn faster the further they are from the centre",
         };
     }
 
