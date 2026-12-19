@@ -189,6 +189,8 @@ public static class EditorBridge
             rotationDisplayed = Math.Round(
                 MicrobeInternalCalculations.RotationSpeedToUserReadableNumber(cell.CalculateRotationSpeed()), 1),
             shape = ShapeInfo(organelles.Organelles),
+            symmetry = SymmetryInfo(organelles.Organelles),
+            colour = "#" + cell.Colour.ToHtml(false),
             hitpoints = Math.Round(cell.CalculateHitpoints(), 1),
             negativeAtpProduction = negativeAtp,
             energy,
@@ -206,6 +208,71 @@ public static class EditorBridge
     ///   Rough body shape: extent along the movement axis (r) versus sideways (q), and average distance from the
     ///   centre (a big value means more rotational inertia, so slower turning)
     /// </summary>
+    /// <summary>
+    ///   Left/right mirror symmetry around the swimming axis (the q = 0 line). The mirror of hex (q, r) is
+    ///   (-q, r + q). Score = share of organelle hexes whose mirror hex holds the same organelle type.
+    /// </summary>
+    private static object SymmetryInfo(IEnumerable<OrganelleTemplate> organelles)
+    {
+        var map = new Dictionary<(int Q, int R), string>();
+        foreach (var o in organelles)
+        {
+            foreach (var h in o.RotatedHexes)
+                map[(h.Q + o.Position.Q, h.R + o.Position.R)] = o.Definition.InternalName;
+        }
+
+        var unmatched = map.Where(p => !map.TryGetValue((-p.Key.Q, p.Key.R + p.Key.Q), out var m) || m != p.Value)
+            .Select(p => new { q = p.Key.Q, r = p.Key.R, organelle = p.Value, mirrorQ = -p.Key.Q,
+                mirrorR = p.Key.R + p.Key.Q })
+            .ToList();
+
+        return new
+        {
+            score = map.Count == 0 ? 1 : Math.Round(1 - (double)unmatched.Count / map.Count, 3),
+            note = "mirror of (q,r) is (-q, r+q); hexes on q = 0 are their own mirror",
+            unmatched,
+        };
+    }
+
+    /// <summary>Sets the species name that the editor applies when it is left ("Genus epithet")</summary>
+    public static object Rename(Node? scene, string name)
+    {
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, Constants.SPECIES_NAME_REGEX))
+            return new { ok = false, error = "name must look like 'Genus epithet'", regex = Constants.SPECIES_NAME_REGEX };
+
+        var field = typeof(CellEditorComponent).GetField("newName", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field == null)
+            return new { ok = false, error = "newName field not found" };
+
+        field.SetValue(cell, name);
+        var buttons = typeof(CellEditorComponent).GetField("componentBottomLeftButtons",
+            BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(cell) as EditorComponentBottomLeftButtons;
+        buttons?.SetNewName(name);
+
+        return new { ok = true, pendingName = name, note = "applied when the editor is finished" };
+    }
+
+    /// <summary>Changes the membrane colour (free in the game)</summary>
+    public static object SetColour(Node? scene, string html)
+    {
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        if (!Color.HtmlIsValid(html))
+            return new { ok = false, error = "colour must be a hex code such as 3fa7c9" };
+
+        var method = typeof(CellEditorComponent).GetMethod("OnColorChanged",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        if (method == null)
+            return new { ok = false, error = "OnColorChanged not found" };
+
+        method.Invoke(cell, [Color.FromHtml(html)]);
+        return new { ok = true, colour = "#" + cell.Colour.ToHtml(false) };
+    }
+
     private static object ShapeInfo(IEnumerable<OrganelleTemplate> organelles)
     {
         int minR = int.MaxValue, maxR = int.MinValue, minQ = int.MaxValue, maxQ = int.MinValue;

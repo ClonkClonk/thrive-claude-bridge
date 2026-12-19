@@ -172,6 +172,10 @@ public class ClaudeBridgeMod : IMod
 
             return BehaviourBridge.Set(modInterface!.CurrentScene, request.QueryString["name"] ?? string.Empty, value);
         });
+        Controlled(bridge, "/editor/rename", request => EditorBridge.Rename(modInterface!.CurrentScene,
+            request.QueryString["name"] ?? string.Empty));
+        Controlled(bridge, "/editor/colour", request => EditorBridge.SetColour(modInterface!.CurrentScene,
+            request.QueryString["hex"] ?? string.Empty));
         Controlled(bridge, "/editor/undo", _ => EditorBridge.Undo(modInterface!.CurrentScene, false));
         Controlled(bridge, "/editor/redo", _ => EditorBridge.Undo(modInterface!.CurrentScene, true));
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
