@@ -295,6 +295,23 @@ public static class MulticellularBridge
         throw new MissingMethodException("EnqueueAction not found");
     }
 
+    /// <summary>Sets the species name the body plan editor applies when the editor is left</summary>
+    public static object Rename(Node? scene, string name)
+    {
+        if (scene is not MulticellularEditor editor || FindBodyPlan(editor) is not { } body)
+            return new { ok = false, error = "not in the multicellular editor" };
+
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, Constants.SPECIES_NAME_REGEX))
+            return new { ok = false, error = "name must look like 'Genus epithet'", regex = Constants.SPECIES_NAME_REGEX };
+
+        var field = typeof(CellBodyPlanEditorComponent).GetField("newName", Instance);
+        if (field == null)
+            return new { ok = false, error = "newName field not found" };
+
+        field.SetValue(body, name);
+        return new { ok = true, pendingName = name, note = "applied when the editor is finished" };
+    }
+
     private static CellBodyPlanEditorComponent? FindBodyPlan(Node root)
     {
         foreach (var child in root.GetChildren())

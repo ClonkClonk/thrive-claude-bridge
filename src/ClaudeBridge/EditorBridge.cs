@@ -237,6 +237,9 @@ public static class EditorBridge
     /// <summary>Sets the species name that the editor applies when it is left ("Genus epithet")</summary>
     public static object Rename(Node? scene, string name)
     {
+        if (scene is MulticellularEditor)
+            return MulticellularBridge.Rename(scene, name);
+
         if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
             return new { ok = false, error = "not in the microbe editor" };
 
