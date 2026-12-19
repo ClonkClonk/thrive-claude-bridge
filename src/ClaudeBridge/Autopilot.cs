@@ -46,6 +46,7 @@ public sealed class Autopilot
     private bool resting;
     private bool weBinding;
     private bool waitingToEnterEditor;
+    private bool fuelGatheringBeforeEditor;
     private float healthAtLastCheck = float.MaxValue;
     private int lastColonySize = 1;
     private double lastSampleTime = double.MinValue;
@@ -298,9 +299,13 @@ public sealed class Autopilot
             bool healthy = !player.Has<Health>() ||
                 player.Get<Health>().CurrentHealth >= player.Get<Health>().MaxHealth * 0.5f;
 
-            if (InControl && AutoEnterEditor && (atpFill < 0.6f || !healthy))
+            float glucoseFillNow = vitals.GetCompoundAmount(Compound.Glucose) /
+                Math.Max(0.01f, vitals.GetCapacityForCompound(Compound.Glucose));
+            bool fuelled = glucoseFillNow >= 0.4f;
+
+            if (InControl && AutoEnterEditor && (atpFill < 0.6f || !healthy) && glucoseFillNow >= 0.1f)
             {
-                // Rest until ATP and health recover
+                // Rest until ATP and health recover (only works while there is glucose to burn)
                 ref var restControl = ref player.Get<MicrobeControl>();
                 restControl.MovementDirection = Vector3.Zero;
                 CurrentActivity = "refuelling before the editor";
@@ -308,15 +313,26 @@ public sealed class Autopilot
                 return;
             }
 
-            waitingToEnterEditor = false;
-            if (InControl && AutoEnterEditor && !stage.MovingToEditor && stage.HUD.StartMoveToEditor())
+            if (InControl && AutoEnterEditor && (!fuelled || atpFill < 0.6f || !healthy))
             {
-                // In the editor the game world is frozen, so nothing can happen to the cell while Claude is away
-                Log("editor_entered", "Entered the editor automatically, game time is frozen until Claude finishes");
+                // Out of fuel: keep gathering (normal behaviour below) before entering the editor, otherwise the
+                // new generation starts starving
+                fuelGatheringBeforeEditor = true;
             }
-            else if (InControl && PauseOnEditorReady)
+            else
             {
-                Pause("auto pause: editor ready");
+                fuelGatheringBeforeEditor = false;
+                waitingToEnterEditor = false;
+                if (InControl && AutoEnterEditor && !stage.MovingToEditor && stage.HUD.StartMoveToEditor())
+                {
+                    // In the editor the game world is frozen, so nothing can happen to the cell while Claude is away
+                    Log("editor_entered",
+                        "Entered the editor automatically, game time is frozen until Claude finishes");
+                }
+                else if (InControl && PauseOnEditorReady)
+                {
+                    Pause("auto pause: editor ready");
+                }
             }
         }
 
@@ -533,7 +549,19 @@ public sealed class Autopilot
         if (starving)
         {
             // Raw materials the cell turns into glucose itself count as energy too
-            float factor = storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.1f ? 10 : 4;
+            bool empty = storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.1f;
+            float factor = empty ? 10 : 4;
+
+            // With no fuel left, chasing reproduction compounds only burns ATP: look for energy alone
+            if (empty)
+            {
+                foreach (var key in weights.Keys.ToList())
+                {
+                    if (key != Compound.Glucose && key != Compound.Hydrogensulfide && key != Compound.Temperature)
+                        weights[key] = 0;
+                }
+            }
+
             foreach (var energy in new[] { Compound.Glucose, Compound.Hydrogensulfide, Compound.Temperature })
             {
                 if (weights.ContainsKey(energy))
