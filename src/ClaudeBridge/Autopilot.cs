@@ -46,6 +46,7 @@ public sealed class Autopilot
     private bool resting;
     private bool weBinding;
     private bool waitingToEnterEditor;
+    private float healthAtLastCheck = float.MaxValue;
     private int lastColonySize = 1;
     private double lastSampleTime = double.MinValue;
     private readonly List<(double Time, float Progress)> reproductionSamples = new();
@@ -408,7 +409,21 @@ public sealed class Autopilot
         float atpCapacity = Math.Max(0.01f, bag.GetCapacityForCompound(Compound.ATP));
         lastAtp = atp;
         if (player.Has<Health>())
-            lastHealth = player.Get<Health>().CurrentHealth;
+        {
+            float health = player.Get<Health>().CurrentHealth;
+            if (health < healthAtLastCheck - 3)
+            {
+                Log("damage", $"Health {healthAtLastCheck:0.#} -> {health:0.#} (ATP {atp:0.##}, " +
+                    $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)})");
+                healthAtLastCheck = health;
+            }
+            else if (health > healthAtLastCheck)
+            {
+                healthAtLastCheck = health;
+            }
+
+            lastHealth = health;
+        }
 
         // Swimming costs ATP. When it runs low, stop and let production catch up instead of starving.
         if (!resting && atp < atpCapacity * RestBelowAtp)
@@ -816,6 +831,28 @@ public sealed class Autopilot
             });
 
         return closest;
+    }
+
+    private static string NearestOtherCell(MicrobeStage stage, Entity player, Vector3 here)
+    {
+        uint mySpecies = player.Get<SpeciesMember>().ID;
+        string result = "none within 60";
+        float best = 60;
+        stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, SpeciesMember>(),
+            (Entity entity, ref WorldPosition position, ref SpeciesMember member) =>
+            {
+                if (entity == player || member.ID == mySpecies)
+                    return;
+
+                float distance = (position.Position - here).Length();
+                if (distance < best)
+                {
+                    best = distance;
+                    result = $"{member.Species.FormattedName} at {distance:0} ({HexCount(entity)} hexes)";
+                }
+            });
+
+        return result;
     }
 
     private void SwimTowards(ref MicrobeControl control, Vector3 here, Vector3 target)
