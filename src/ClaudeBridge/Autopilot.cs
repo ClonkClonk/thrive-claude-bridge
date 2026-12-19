@@ -43,6 +43,8 @@ public sealed class Autopilot
     private bool lastThreat;
     private bool pausedByUs;
     private bool resting;
+    private bool weBinding;
+    private int lastColonySize = 1;
     private double lastSampleTime = double.MinValue;
     private readonly List<(double Time, float Progress)> reproductionSamples = new();
     private float lastHealth;
@@ -76,6 +78,11 @@ public sealed class Autopilot
     ///   Go into the editor as soon as reproduction is complete (the world is frozen there)
     /// </summary>
     public bool AutoEnterEditor { get; set; } = true;
+
+    /// <summary>
+    ///   Colony size the "colony" goal aims for (5 is what the game needs for multicellularity)
+    /// </summary>
+    public int ColonyTarget { get; set; } = 5;
 
     public bool PauseOnDeath { get; set; } = true;
 
@@ -175,6 +182,7 @@ public sealed class Autopilot
             case "idle":
             case "hunt":
             case "wander":
+            case "colony":
                 break;
             case "gather":
                 WantedCompounds.Clear();
@@ -453,6 +461,9 @@ public sealed class Autopilot
             case "hunt":
                 Hunt(stage, player, ref control, here, now);
                 break;
+            case "colony":
+                BuildColony(stage, player, ref control, here, now);
+                break;
             case "wander":
                 Wander(ref control, here, now);
                 break;
@@ -638,6 +649,78 @@ public sealed class Autopilot
             StopEngulfIfOurs(stage);
 
         CurrentActivity = "chasing prey";
+    }
+
+    /// <summary>
+    ///   Binding mode on, swim into the nearest free cell of my own species. The game does the binding on contact.
+    /// </summary>
+    private void BuildColony(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now)
+    {
+        int colonySize = player.Has<MicrobeColony>() ? player.Get<MicrobeColony>().ColonyMembers.Length : 1;
+        if (colonySize != lastColonySize)
+        {
+            if (colonySize > lastColonySize)
+                Log("colony", $"Colony grew to {colonySize} cells");
+
+            lastColonySize = colonySize;
+        }
+
+        if (colonySize >= ColonyTarget)
+        {
+            SetBinding(stage, ref control, false);
+            control.MovementDirection = Vector3.Zero;
+            CurrentActivity = $"colony complete ({colonySize})";
+            return;
+        }
+
+        uint mySpecies = player.Get<SpeciesMember>().ID;
+        Vector3? matePoint = null;
+        float mateDistance = float.MaxValue;
+        stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, SpeciesMember>(),
+            (Entity entity, ref WorldPosition matePosition, ref SpeciesMember member) =>
+            {
+                if (entity == player || member.ID != mySpecies)
+                    return;
+
+                if (entity.Has<MicrobeColonyMember>() || entity.Has<MicrobeColony>() || entity.Has<AttachedToEntity>())
+                    return;
+
+                if (entity.Has<Health>() && entity.Get<Health>().Dead)
+                    return;
+
+                float distance = (matePosition.Position - here).Length();
+                if (distance < mateDistance)
+                {
+                    mateDistance = distance;
+                    matePoint = matePosition.Position;
+                }
+            });
+
+        if (matePoint == null)
+        {
+            SetBinding(stage, ref control, false);
+            Wander(ref control, here, now);
+            CurrentActivity = $"searching for my own species (colony {colonySize}/{ColonyTarget})";
+            return;
+        }
+
+        SwimTowards(ref control, here, matePoint.Value);
+        SetBinding(stage, ref control, mateDistance < 25);
+        CurrentActivity = $"approaching a relative {mateDistance:0} away (colony {colonySize}/{ColonyTarget})";
+    }
+
+    private void SetBinding(MicrobeStage stage, ref MicrobeControl control, bool on)
+    {
+        bool binding = control.State is MicrobeState.Binding;
+        if (binding == on)
+            return;
+
+        // Only switch off a binding mode we switched on ourselves
+        if (!on && !weBinding)
+            return;
+
+        stage.GetNodeOrNull<PlayerMicrobeInput>("PlayerMicrobeInput")?.ToggleBinding();
+        weBinding = on;
     }
 
     private void Wander(ref MicrobeControl control, Vector3 here, double now)

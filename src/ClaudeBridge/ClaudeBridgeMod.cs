@@ -11,7 +11,7 @@ using Godot;
 public class ClaudeBridgeMod : IMod
 {
     public const int Port = 47811;
-    public const int Stage = 4;
+    public const int Stage = 6;
 
     private IModInterface? modInterface;
     private MainThreadDispatcher? dispatcher;
@@ -166,6 +166,9 @@ public class ClaudeBridgeMod : IMod
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
             ReadBool(request, "allowNegativeAtp") == true));
 
+        Controlled(bridge, "/multicellular/become", _ => StageBridge.BecomeMulticellular(modInterface!.CurrentScene,
+            autopilot!));
+
         Controlled(bridge, "/settings", request =>
         {
             var pilot = autopilot!;
@@ -173,6 +176,7 @@ public class ClaudeBridgeMod : IMod
             pilot.PauseOnEditorReady = ReadBool(request, "pauseOnEditorReady") ?? pilot.PauseOnEditorReady;
             pilot.PauseOnDeath = ReadBool(request, "pauseOnDeath") ?? pilot.PauseOnDeath;
             pilot.AutoEnterEditor = ReadBool(request, "autoEnterEditor") ?? pilot.AutoEnterEditor;
+            pilot.ColonyTarget = Math.Clamp(ReadInt(request, "colonyTarget") ?? pilot.ColonyTarget, 2, 30);
             if (double.TryParse(request.QueryString["checkpointSeconds"], NumberStyles.Float,
                     CultureInfo.InvariantCulture, out var seconds))
             {

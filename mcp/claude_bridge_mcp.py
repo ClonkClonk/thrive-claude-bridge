@@ -241,5 +241,12 @@ def optimize_tolerances(order: str = "temperature,pressure,oxygen,uv") -> str:
     return _control("/editor/tolerances/optimize", order=order)
 
 
+@mcp.tool()
+def become_multicellular() -> str:
+    """Press the game's 'become multicellular' button. Needs a colony of at least 5 cells
+    (build one with set_goal(mode="colony"))."""
+    return _control("/multicellular/become")
+
+
 if __name__ == "__main__":
     mcp.run()
