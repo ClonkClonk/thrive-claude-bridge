@@ -42,7 +42,7 @@ public static class PatchBridge
 
     public static object ListPatches(Node? scene)
     {
-        if (scene is not MicrobeEditor editor || FindPatchMap(editor) is not { } map)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindPatchMap(editor) is not { } map)
             return new { ok = false, error = "not in the microbe editor" };
 
         var player = editor.CurrentGame.GameWorld.PlayerSpecies;
@@ -51,15 +51,15 @@ public static class PatchBridge
         return new
         {
             ok = true,
-            currentPatch = DescribePatch(editor.CurrentPatch, player),
-            movablePatches = movable.Where(p => p != editor.CurrentPatch).Select(p => DescribePatch(p, player)),
+            currentPatch = DescribePatch(((ICellEditorData)editor).CurrentPatch, player),
+            movablePatches = movable.Where(p => p != ((ICellEditorData)editor).CurrentPatch).Select(p => DescribePatch(p, player)),
             note = "ambient = gas fraction or light; amount and density describe compound clouds",
         };
     }
 
     public static object Migrate(Node? scene, int patchId)
     {
-        if (scene is not MicrobeEditor editor || FindPatchMap(editor) is not { } map)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindPatchMap(editor) is not { } map)
             return new { ok = false, error = "not in the microbe editor" };
 
         var target = GetMovable(map).FirstOrDefault(p => p.ID == patchId);
@@ -71,7 +71,7 @@ public static class PatchBridge
             return new { ok = false, error = "SetPlayerPatch not found in this Thrive version" };
 
         setPatch.Invoke(map, [target]);
-        return new { ok = editor.CurrentPatch == target, currentPatch = editor.CurrentPatch.Name.ToString() };
+        return new { ok = ((ICellEditorData)editor).CurrentPatch == target, currentPatch = ((ICellEditorData)editor).CurrentPatch.Name.ToString() };
     }
 
     private static List<Patch> GetMovable(Node map)

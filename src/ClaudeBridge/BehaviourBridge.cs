@@ -12,7 +12,7 @@ public static class BehaviourBridge
 {
     public static object GetState(Node? scene)
     {
-        if (scene is not MicrobeEditor editor || FindComponent(editor) is not { } component ||
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindComponent(editor) is not { } component ||
             component.Behaviour == null)
         {
             return new { ok = false, error = "not in the microbe editor or behaviour not found" };
@@ -34,7 +34,7 @@ public static class BehaviourBridge
 
     public static object Set(Node? scene, string name, float value)
     {
-        if (scene is not MicrobeEditor editor || FindComponent(editor) is not { } component)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindComponent(editor) is not { } component)
             return new { ok = false, error = "not in the microbe editor or behaviour not found" };
 
         if (!Enum.TryParse<BehaviouralValueType>(name, true, out var type))

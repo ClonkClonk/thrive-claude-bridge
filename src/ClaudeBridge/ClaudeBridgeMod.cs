@@ -11,7 +11,7 @@ using Godot;
 public class ClaudeBridgeMod : IMod
 {
     public const int Port = 47811;
-    public const int Stage = 6;
+    public const int Stage = 7;
 
     private IModInterface? modInterface;
     private MainThreadDispatcher? dispatcher;
@@ -176,6 +176,20 @@ public class ClaudeBridgeMod : IMod
         Controlled(bridge, "/editor/redo", _ => EditorBridge.Undo(modInterface!.CurrentScene, true));
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
             ReadBool(request, "allowNegativeAtp") == true));
+
+        bridge.OnMainThread("/multi/state", _ => MulticellularBridge.GetState(modInterface!.CurrentScene));
+        bridge.OnMainThread("/multi/positions", request => MulticellularBridge.ValidPositions(
+            modInterface!.CurrentScene, request.QueryString["type"] ?? string.Empty, ReadInt(request, "limit") ?? 20));
+        Controlled(bridge, "/multi/place", request => MulticellularBridge.Place(modInterface!.CurrentScene,
+            request.QueryString["type"] ?? string.Empty, ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0,
+            ReadInt(request, "rotation") ?? 0));
+        Controlled(bridge, "/multi/remove", request => MulticellularBridge.Remove(modInterface!.CurrentScene,
+            ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0));
+        Controlled(bridge, "/multi/duplicate", request => MulticellularBridge.Duplicate(modInterface!.CurrentScene,
+            request.QueryString["from"] ?? string.Empty, request.QueryString["name"] ?? string.Empty));
+        Controlled(bridge, "/multi/edit", request => MulticellularBridge.EditType(modInterface!.CurrentScene,
+            request.QueryString["type"] ?? string.Empty));
+        Controlled(bridge, "/multi/body", _ => MulticellularBridge.ToBodyPlan(modInterface!.CurrentScene));
 
         Controlled(bridge, "/multicellular/become", _ => StageBridge.BecomeMulticellular(modInterface!.CurrentScene,
             autopilot!));

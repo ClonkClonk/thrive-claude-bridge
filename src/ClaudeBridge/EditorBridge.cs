@@ -43,7 +43,7 @@ public static class EditorBridge
 
     public static object GetState(Node? scene)
     {
-        if (scene is not MicrobeEditor editor)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor)
             return new { ok = false, error = "not in the microbe editor", scene = scene?.GetType().Name };
 
         var cell = FindCellEditor(editor);
@@ -64,7 +64,7 @@ public static class EditorBridge
         var game = editor.CurrentGame;
         var available = SimulationParameters.Instance.GetAllOrganelles()
             .Where(o => !o.Unimplemented && o.EditorButtonGroup != OrganelleDefinition.OrganelleGroup.Hidden)
-            .Where(o => game.GameWorld.UnlockProgress.IsUnlocked(o, editor.UnlocksDataSource, game, false))
+            .Where(o => game.GameWorld.UnlockProgress.IsUnlocked(o, ((ICellEditorData)editor).UnlocksDataSource, game, false))
             .Select(o => new
             {
                 organelle = o.InternalName,
@@ -117,14 +117,14 @@ public static class EditorBridge
             };
 
             var maxRates = new Dictionary<Compound, CompoundBalance>();
-            Systems.ProcessSystem.ComputeCompoundBalance(organelles.Organelles, editor.CurrentPatch.Biome, tolerances, 1,
+            Systems.ProcessSystem.ComputeCompoundBalance(organelles.Organelles, ((ICellEditorData)editor).CurrentPatch.Biome, tolerances, 1,
                 CompoundAmountType.Biome, false, null, maxRates);
 
             var atNeed = new Dictionary<Compound, CompoundBalance>();
             if (typeof(CellEditorComponent).GetField("energyBalanceInfo", Instance)?.GetValue(cell) is
                 EnergyBalanceInfoFull eb && eb.TotalProduction > 0)
             {
-                Systems.ProcessSystem.ComputeCompoundBalanceAtEquilibrium(organelles.Organelles, editor.CurrentPatch.Biome,
+                Systems.ProcessSystem.ComputeCompoundBalanceAtEquilibrium(organelles.Organelles, ((ICellEditorData)editor).CurrentPatch.Biome,
                     tolerances, 1, CompoundAmountType.Biome, null, eb, atNeed);
             }
 
@@ -193,7 +193,7 @@ public static class EditorBridge
             negativeAtpProduction = negativeAtp,
             energy,
             metabolism,
-            patch = editor.CurrentPatch.Name.ToString(),
+            patch = ((ICellEditorData)editor).CurrentPatch.Name.ToString(),
             organelles = placed,
             availableOrganelles = available,
             membranes,
@@ -245,7 +245,7 @@ public static class EditorBridge
     /// </summary>
     public static object ValidPositions(Node? scene, string organelleName, int limit)
     {
-        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
             return new { ok = false, error = "not in the microbe editor" };
 
         var definition = TryGetOrganelle(organelleName);
@@ -288,7 +288,7 @@ public static class EditorBridge
 
     public static object Place(Node? scene, string organelleName, int q, int r, int rotation)
     {
-        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
             return new { ok = false, error = "not in the microbe editor" };
 
         var definition = TryGetOrganelle(organelleName);
@@ -328,7 +328,7 @@ public static class EditorBridge
 
     public static object Remove(Node? scene, int q, int r)
     {
-        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
             return new { ok = false, error = "not in the microbe editor" };
 
         double before = editor.MutationPoints;
@@ -346,7 +346,7 @@ public static class EditorBridge
 
     public static object SetMembrane(Node? scene, string membraneName)
     {
-        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
             return new { ok = false, error = "not in the microbe editor" };
 
         if (!SimulationParameters.Instance.GetAllMembranes().Any(m => m.InternalName == membraneName))
@@ -365,7 +365,7 @@ public static class EditorBridge
 
     public static object Undo(Node? scene, bool redo)
     {
-        if (scene is not MicrobeEditor editor)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor)
             return new { ok = false, error = "not in the microbe editor" };
 
         if (redo)
@@ -378,7 +378,7 @@ public static class EditorBridge
 
     public static object Finish(Node? scene, bool allowNegativeAtp)
     {
-        if (scene is not MicrobeEditor editor)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor)
             return new { ok = false, error = "not in the microbe editor" };
 
         var overrides = new List<EditorUserOverride>();

@@ -26,13 +26,13 @@ public static class ToleranceBridge
 
     public static object GetState(Node? scene)
     {
-        if (scene is not MicrobeEditor editor || FindComponent(editor) is not { } component)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindComponent(editor) is not { } component)
             return new { ok = false, error = "not in the microbe editor or tolerances not found" };
 
         var current = component.CurrentTolerances;
-        var optimal = editor.GetOptimalTolerancesForCurrentPatch();
-        var result = editor.CalculateCurrentTolerances(current);
-        var biome = editor.CurrentPatch.Biome;
+        var optimal = ((ICellEditorData)editor).GetOptimalTolerancesForCurrentPatch();
+        var result = ((ICellEditorData)editor).CalculateCurrentTolerances(current);
+        var biome = ((ICellEditorData)editor).CurrentPatch.Biome;
 
         var sliders = new Dictionary<string, object>();
         foreach (var (name, field) in SliderFields)
@@ -50,7 +50,7 @@ public static class ToleranceBridge
         {
             ok = true,
             mutationPoints = editor.MutationPoints,
-            patch = editor.CurrentPatch.Name.ToString(),
+            patch = ((ICellEditorData)editor).CurrentPatch.Name.ToString(),
             environment = new
             {
                 temperature = SafeAmbient(biome, Compound.Temperature),
@@ -77,7 +77,7 @@ public static class ToleranceBridge
     /// </summary>
     public static object Set(Node? scene, string parameter, float value)
     {
-        if (scene is not MicrobeEditor editor || FindComponent(editor) is not { } component)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindComponent(editor) is not { } component)
             return new { ok = false, error = "not in the microbe editor or tolerances not found" };
 
         if (!SliderFields.TryGetValue(parameter, out var field))
@@ -109,10 +109,10 @@ public static class ToleranceBridge
     /// </summary>
     public static object Optimize(Node? scene, string order)
     {
-        if (scene is not MicrobeEditor editor || FindComponent(editor) is not { } component)
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindComponent(editor) is not { } component)
             return new { ok = false, error = "not in the microbe editor or tolerances not found" };
 
-        var optimal = editor.GetOptimalTolerancesForCurrentPatch();
+        var optimal = ((ICellEditorData)editor).GetOptimalTolerancesForCurrentPatch();
         var targets = new Dictionary<string, float>
         {
             ["temperature"] = optimal.PreferredTemperature,
