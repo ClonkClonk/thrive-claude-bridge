@@ -76,6 +76,24 @@ public static class EditorBridge
                 processes = o.Processes?.Keys,
             });
 
+        object? energy = null;
+        if (typeof(CellEditorComponent).GetField("energyBalanceInfo", Instance)?.GetValue(cell) is
+            EnergyBalanceInfoFull balance)
+        {
+            energy = new
+            {
+                production = balance.TotalProduction,
+                consumptionMoving = balance.TotalConsumption,
+                consumptionStationary = balance.TotalConsumptionStationary,
+                movement = balance.TotalMovement,
+                osmoregulation = balance.Osmoregulation,
+                excessWhileMoving = balance.TotalProduction - balance.TotalConsumption,
+                excessStationary = balance.TotalProduction - balance.TotalConsumptionStationary,
+                producers = balance.Production,
+                consumers = balance.Consumption,
+            };
+        }
+
         var membranes = SimulationParameters.Instance.GetAllMembranes()
             .Select(m => new { membrane = m.InternalName, name = m.Name, mpCost = m.EditorCost });
 
@@ -112,6 +130,7 @@ public static class EditorBridge
             speed = Math.Round(cell.CalculateSpeed(), 2),
             hitpoints = Math.Round(cell.CalculateHitpoints(), 1),
             negativeAtpProduction = negativeAtp,
+            energy,
             patch = editor.CurrentPatch.Name.ToString(),
             organelles = placed,
             availableOrganelles = available,

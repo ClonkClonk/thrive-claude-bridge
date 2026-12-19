@@ -360,6 +360,12 @@ public sealed class Autopilot
             return;
         }
 
+        // Resting only helps when there is fuel to turn into ATP. Without glucose the cell must find food instead.
+        float glucoseFill = bag.GetCompoundAmount(Compound.Glucose) /
+            Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Glucose));
+        if (resting && glucoseFill < 0.1f && Mode != "idle")
+            resting = false;
+
         if (resting && Mode != "idle")
         {
             control.MovementDirection = Vector3.Zero;
@@ -410,6 +416,17 @@ public sealed class Autopilot
             float capacity = storage.GetCapacityForCompound(compound);
             float fill = capacity > 0 ? storage.GetCompoundAmount(compound) / capacity : 0;
             weights[compound] = Math.Max(0.05f, 1 - fill);
+        }
+
+        // Starving: energy sources first
+        float glucoseCapacity = storage.GetCapacityForCompound(Compound.Glucose);
+        if (glucoseCapacity > 0 && storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.3f)
+        {
+            foreach (var energy in new[] { Compound.Glucose, Compound.Hydrogensulfide })
+            {
+                if (weights.ContainsKey(energy))
+                    weights[energy] *= 4;
+            }
         }
 
         // Best cloud direction
