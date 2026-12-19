@@ -1,6 +1,7 @@
 namespace ClaudeBridge;
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using Godot;
 
@@ -10,7 +11,7 @@ using Godot;
 public class ClaudeBridgeMod : IMod
 {
     public const int Port = 47811;
-    public const int Stage = 2;
+    public const int Stage = 3;
 
     private IModInterface? modInterface;
     private MainThreadDispatcher? dispatcher;
@@ -19,6 +20,8 @@ public class ClaudeBridgeMod : IMod
     private volatile string currentSceneName = "unknown";
     private DateTime startedAt;
     private string modVersion = "?";
+    private string token = string.Empty;
+    private Autopilot? autopilot;
 
     public bool Initialize(IModInterface modInterface, ModInfo currentModInfo)
     {
@@ -28,6 +31,10 @@ public class ClaudeBridgeMod : IMod
         GD.Print("[ClaudeBridge] Initialize, mod version ", modVersion);
 
         modInterface.OnSceneChanged += OnSceneChanged;
+
+        autopilot = new Autopilot();
+        modInterface.SceneTree.ProcessFrame += OnProcessFrame;
+        token = CreateToken();
 
         try
         {
@@ -50,7 +57,13 @@ public class ClaudeBridgeMod : IMod
     public bool Unload()
     {
         if (modInterface != null)
+        {
             modInterface.OnSceneChanged -= OnSceneChanged;
+            modInterface.SceneTree.ProcessFrame -= OnProcessFrame;
+        }
+
+        if (autopilot is { InControl: true })
+            autopilot.ReleaseControl();
 
         server?.Dispose();
         server = null;
@@ -108,6 +121,110 @@ public class ClaudeBridgeMod : IMod
 
             return StateReader.GetSurroundings(modInterface!.CurrentScene, radius);
         });
+
+        bridge.OnMainThread("/autopilot", _ => autopilot!.Status());
+        bridge.OnMainThread("/events", request => autopilot!.Events(ReadBool(request, "clear") == true));
+
+        Controlled(bridge, "/control/take", _ => autopilot!.TakeControl(modInterface!.CurrentScene));
+        Controlled(bridge, "/control/release", _ => autopilot!.ReleaseControl());
+        Controlled(bridge, "/pause", _ => autopilot!.Pause("paused by Claude"));
+        Controlled(bridge, "/resume", _ => autopilot!.Resume());
+        Controlled(bridge, "/goal", request => autopilot!.SetGoal(request.QueryString["mode"] ?? "idle",
+            ReadCompounds(request.QueryString["compounds"]), ReadTarget(request)));
+        Controlled(bridge, "/action", request =>
+            autopilot!.DoAction(modInterface!.CurrentScene, request.QueryString["name"] ?? string.Empty));
+        Controlled(bridge, "/settings", request =>
+        {
+            var pilot = autopilot!;
+            pilot.PauseOnThreat = ReadBool(request, "pauseOnThreat") ?? pilot.PauseOnThreat;
+            pilot.PauseOnEditorReady = ReadBool(request, "pauseOnEditorReady") ?? pilot.PauseOnEditorReady;
+            pilot.PauseOnDeath = ReadBool(request, "pauseOnDeath") ?? pilot.PauseOnDeath;
+            if (double.TryParse(request.QueryString["checkpointSeconds"], NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out var seconds))
+            {
+                pilot.CheckpointSeconds = Math.Max(0, seconds);
+            }
+
+            return pilot.Status();
+        });
+    }
+
+    private static string CreateToken()
+    {
+        var value = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16))
+            .ToLowerInvariant();
+
+        // The MCP server reads the token from here; only programs on this PC can see it
+        try
+        {
+            var folder = System.IO.Path.Combine(OS.GetUserDataDir(), "mods", "ClaudeBridge");
+            System.IO.Directory.CreateDirectory(folder);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "bridge_token.txt"), value);
+        }
+        catch (Exception e)
+        {
+            GD.PrintErr("[ClaudeBridge] Could not write token file: ", e);
+        }
+
+        return value;
+    }
+
+    private static Vector3? ReadTarget(System.Net.HttpListenerRequest request)
+    {
+        if (float.TryParse(request.QueryString["x"], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) &&
+            float.TryParse(request.QueryString["z"], NumberStyles.Float, CultureInfo.InvariantCulture, out var z))
+        {
+            return new Vector3(x, 0, z);
+        }
+
+        return null;
+    }
+
+    private static List<Compound> ReadCompounds(string? raw)
+    {
+        var result = new List<Compound>();
+        if (string.IsNullOrWhiteSpace(raw))
+            return result;
+
+        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Enum.TryParse<Compound>(part, true, out var compound))
+                result.Add(compound);
+        }
+
+        return result;
+    }
+
+    private static bool? ReadBool(System.Net.HttpListenerRequest request, string name)
+    {
+        var raw = request.QueryString[name];
+        return raw == null ? null : raw is "1" or "true" or "yes";
+    }
+
+    private bool Authorized(System.Net.HttpListenerRequest request)
+    {
+        var given = request.QueryString["token"] ?? request.Headers["X-Bridge-Token"] ?? string.Empty;
+        return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.UTF8.GetBytes(given), System.Text.Encoding.UTF8.GetBytes(token));
+    }
+
+    private void Controlled(BridgeServer bridge, string path, Func<System.Net.HttpListenerRequest, object> handler)
+    {
+        bridge.OnMainThread(path, request => Authorized(request) ?
+            handler(request) :
+            new { ok = false, error = "missing or wrong token (see mods/ClaudeBridge/bridge_token.txt)" });
+    }
+
+    private void OnProcessFrame()
+    {
+        try
+        {
+            autopilot?.Tick(modInterface?.CurrentScene);
+        }
+        catch (Exception e)
+        {
+            GD.PrintErr("[ClaudeBridge] Autopilot error: ", e);
+        }
     }
 
     private void OnSceneChanged(Node newScene)

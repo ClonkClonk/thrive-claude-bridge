@@ -1,0 +1,593 @@
+namespace ClaudeBridge;
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using Arch.Core;
+using Arch.Core.Extensions;
+using Components;
+using Godot;
+
+/// <summary>
+///   Real-time control of the player cell. Claude sets a goal, this class steers every frame.
+///   Uses only what a player has: movement, looking, and the same ability calls the keyboard uses.
+///   All methods must be called on the main thread.
+/// </summary>
+public sealed class Autopilot
+{
+    public const string PauseLockName = "ClaudeBridge";
+
+    private const float ArriveDistance = 4;
+    private const float ThreatDistance = 45;
+    private const float ChunkEngulfDistance = 12;
+    private const int MaxEvents = 60;
+
+    private static readonly Vector3 Forward = new(0, 0, -1);
+
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly List<object> events = new();
+    private readonly Random random = new();
+    private readonly Dictionary<Compound, float> cloudSample = new();
+
+    private PlayerMicrobeInput? disabledInput;
+    private bool weEngulfing;
+    private double lastTick;
+    private double unpausedSeconds;
+    private Vector3 wanderDirection = Forward;
+    private double wanderUntil;
+    private bool lastAlive = true;
+    private bool lastCanEdit;
+    private bool lastThreat;
+    private bool pausedByUs;
+
+    public bool InControl { get; private set; }
+
+    public string Mode { get; private set; } = "idle";
+
+    public HashSet<Compound> WantedCompounds { get; } = new();
+
+    public Vector3 MoveTarget { get; private set; }
+
+    public string? CurrentActivity { get; private set; }
+
+    public bool PauseOnThreat { get; set; } = true;
+
+    public bool PauseOnEditorReady { get; set; } = true;
+
+    public bool PauseOnDeath { get; set; } = true;
+
+    /// <summary>
+    ///   Pause after this many unpaused seconds so Claude can check in. 0 disables it.
+    /// </summary>
+    public double CheckpointSeconds { get; set; }
+
+    public object Status()
+    {
+        return new
+        {
+            ok = true,
+            inControl = InControl,
+            mode = Mode,
+            activity = CurrentActivity,
+            wantedCompounds = WantedCompounds.Select(c => c.ToString()),
+            moveTarget = Mode == "move_to" ? new { x = MoveTarget.X, z = MoveTarget.Z } : null,
+            settings = new
+            {
+                pauseOnThreat = PauseOnThreat,
+                pauseOnEditorReady = PauseOnEditorReady,
+                pauseOnDeath = PauseOnDeath,
+                checkpointSeconds = CheckpointSeconds,
+            },
+            pausedByClaude = pausedByUs && IsPaused(),
+            secondsSinceResume = Math.Round(unpausedSeconds, 1),
+        };
+    }
+
+    public object Events(bool clear)
+    {
+        var copy = events.ToList();
+        if (clear)
+            events.Clear();
+
+        return new { ok = true, events = copy };
+    }
+
+    public object TakeControl(Node? scene)
+    {
+        InControl = true;
+        Log("control", "Claude has taken control");
+        ApplyInputState(scene as MicrobeStage);
+        return Status();
+    }
+
+    public object ReleaseControl()
+    {
+        InControl = false;
+        SetMode("idle");
+        StopEngulfIfOurs(null);
+
+        if (disabledInput != null && GodotObject.IsInstanceValid(disabledInput) && disabledInput.IsInsideTree())
+            InputManager.RegisterReceiver(disabledInput);
+
+        disabledInput = null;
+        Log("control", "Control given back to the player");
+        return Status();
+    }
+
+    public object Pause(string reason)
+    {
+        if (!IsPaused())
+        {
+            PauseManager.Instance.AddPause(PauseLockName);
+            pausedByUs = true;
+            Log("pause", reason);
+        }
+
+        return Status();
+    }
+
+    public object Resume()
+    {
+        if (pausedByUs)
+        {
+            PauseManager.Instance.Resume(PauseLockName);
+            pausedByUs = false;
+            unpausedSeconds = 0;
+            Log("resume", "Game resumed");
+        }
+
+        return Status();
+    }
+
+    public object SetGoal(string mode, IEnumerable<Compound>? compounds, Vector3? target)
+    {
+        switch (mode)
+        {
+            case "idle":
+            case "hunt":
+            case "wander":
+                break;
+            case "gather":
+                WantedCompounds.Clear();
+                if (compounds != null)
+                    WantedCompounds.UnionWith(compounds);
+
+                if (WantedCompounds.Count < 1)
+                    return new { ok = false, error = "gather needs at least one compound" };
+
+                break;
+            case "move_to":
+                if (target == null)
+                    return new { ok = false, error = "move_to needs x and z" };
+
+                MoveTarget = target.Value;
+                break;
+            default:
+                return new { ok = false, error = "unknown mode", mode };
+        }
+
+        SetMode(mode);
+        return Status();
+    }
+
+    /// <summary>
+    ///   Runs one of the player abilities exactly like the matching key would
+    /// </summary>
+    public object DoAction(Node? scene, string name)
+    {
+        if (scene is not MicrobeStage stage || !stage.HasAlivePlayer)
+            return new { ok = false, error = "no living player cell" };
+
+        var input = stage.GetNodeOrNull<PlayerMicrobeInput>("PlayerMicrobeInput");
+        if (input == null)
+            return new { ok = false, error = "player input node not found" };
+
+        switch (name)
+        {
+            case "toggle_engulf":
+                input.ToggleEngulf();
+                weEngulfing = false;
+                break;
+            case "toxin":
+                input.EmitToxin();
+                break;
+            case "siderophore":
+                input.EmitSiderophore();
+                break;
+            case "toggle_mucocyst":
+                input.ToggleMucocyst();
+                break;
+            case "eject_engulfed":
+                input.EjectAllEngulfed();
+                break;
+            case "toggle_binding":
+                input.ToggleBinding();
+                break;
+            case "unbind_all":
+                input.UnbindAll();
+                break;
+            default:
+                return new { ok = false, error = "unknown action", name };
+        }
+
+        Log("action", name);
+        return new { ok = true, action = name };
+    }
+
+    /// <summary>
+    ///   Called once per frame on the main thread
+    /// </summary>
+    public void Tick(Node? scene)
+    {
+        double now = clock.Elapsed.TotalSeconds;
+        double delta = Math.Min(now - lastTick, 0.25);
+        lastTick = now;
+
+        if (scene is not MicrobeStage stage)
+            return;
+
+        // Death and editor readiness are tracked even without control so Claude learns about them
+        bool alive = stage.HasAlivePlayer;
+        if (!alive && lastAlive)
+        {
+            Log("death", "My cell died");
+            if (InControl && PauseOnDeath)
+                Pause("auto pause: cell died");
+        }
+
+        lastAlive = alive;
+
+        if (!alive)
+            return;
+
+        var player = stage.Player;
+        bool canEdit = player.Has<OrganelleContainer>() && player.Get<OrganelleContainer>().AllOrganellesDivided;
+        if (canEdit && !lastCanEdit)
+        {
+            Log("editor_ready", "Reproduction complete, the editor can be entered");
+            if (InControl && PauseOnEditorReady)
+                Pause("auto pause: editor ready");
+        }
+
+        lastCanEdit = canEdit;
+
+        if (!InControl)
+            return;
+
+        ApplyInputState(stage);
+
+        if (IsPaused())
+            return;
+
+        unpausedSeconds += delta;
+        if (CheckpointSeconds > 0 && unpausedSeconds >= CheckpointSeconds)
+        {
+            Pause($"auto pause: checkpoint after {CheckpointSeconds:0} s");
+            return;
+        }
+
+        Steer(stage, player, now);
+    }
+
+    private static bool IsPaused()
+    {
+        try
+        {
+            return PauseManager.Instance.Paused;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static int HexCount(Entity entity)
+    {
+        if (entity.Has<MicrobeColony>())
+            return entity.Get<MicrobeColony>().HexCount;
+
+        return entity.Has<OrganelleContainer>() ? entity.Get<OrganelleContainer>().HexCount : 0;
+    }
+
+    private void Steer(MicrobeStage stage, Entity player, double now)
+    {
+        ref var position = ref player.Get<WorldPosition>();
+        ref var control = ref player.Get<MicrobeControl>();
+        var here = position.Position;
+
+        // Safety first: flee from anything that could engulf me, whatever the goal
+        var threat = FindThreat(stage, player, here);
+        bool threatNow = threat != null;
+        if (threatNow && !lastThreat)
+        {
+            Log("threat", "A larger cell is close");
+            if (PauseOnThreat)
+            {
+                lastThreat = true;
+                Pause("auto pause: threat nearby");
+                return;
+            }
+        }
+
+        lastThreat = threatNow;
+
+        if (threat != null)
+        {
+            var away = here - threat.Value;
+            away.Y = 0;
+            SwimTowards(ref control, here, here + away.Normalized() * 30);
+            StopEngulfIfOurs(stage);
+            CurrentActivity = "fleeing";
+            return;
+        }
+
+        switch (Mode)
+        {
+            case "idle":
+                control.MovementDirection = Vector3.Zero;
+                StopEngulfIfOurs(stage);
+                CurrentActivity = "waiting";
+                break;
+            case "move_to":
+                if ((MoveTarget - here).Length() < ArriveDistance)
+                {
+                    control.MovementDirection = Vector3.Zero;
+                    Log("arrived", "Reached the move target");
+                    SetMode("idle");
+                    break;
+                }
+
+                SwimTowards(ref control, here, MoveTarget);
+                CurrentActivity = "moving to target";
+                break;
+            case "gather":
+                Gather(stage, player, ref control, here, now);
+                break;
+            case "hunt":
+                Hunt(stage, player, ref control, here, now);
+                break;
+            case "wander":
+                Wander(ref control, here, now);
+                break;
+        }
+    }
+
+    private void Gather(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now)
+    {
+        var storage = player.Get<CompoundStorage>().Compounds;
+
+        // Compounds that are already nearly full matter less
+        var weights = new Dictionary<Compound, float>();
+        foreach (var compound in WantedCompounds)
+        {
+            float capacity = storage.GetCapacityForCompound(compound);
+            float fill = capacity > 0 ? storage.GetCompoundAmount(compound) / capacity : 0;
+            weights[compound] = Math.Max(0.05f, 1 - fill);
+        }
+
+        // Best cloud direction
+        var clouds = stage.WorldSimulation.CloudSystem;
+        Vector3? bestPoint = null;
+        float bestScore = 0;
+        for (int i = 0; i < 16; ++i)
+        {
+            float angle = i * Mathf.Tau / 16;
+            var direction = new Vector3(Mathf.Sin(angle), 0, -Mathf.Cos(angle));
+            foreach (var distance in new[] { 8.0f, 20.0f, 40.0f })
+            {
+                cloudSample.Clear();
+                var point = here + direction * distance;
+                clouds.GetAllAvailableAt(point, cloudSample, true);
+                float score = 0;
+                foreach (var entry in cloudSample)
+                {
+                    if (weights.TryGetValue(entry.Key, out var weight))
+                        score += entry.Value * weight;
+                }
+
+                score /= 1 + distance * 0.05f;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPoint = point;
+                }
+            }
+        }
+
+        // Best chunk with a wanted compound (chunks are worth a detour as they hold a lot)
+        Vector3? chunkPoint = null;
+        float chunkScore = 0;
+        stage.WorldSimulation.EntitySystem.Query(
+            new QueryDescription().WithAll<WorldPosition, Engulfable, CompoundStorage>().WithNone<SpeciesMember>(),
+            (Entity entity, ref WorldPosition chunkPosition, ref CompoundStorage chunkStorage) =>
+            {
+                float distance = (chunkPosition.Position - here).Length();
+                if (distance > 70)
+                    return;
+
+                float score = 0;
+                foreach (var (compound, weight) in weights)
+                    score += Math.Min(chunkStorage.Compounds.GetCompoundAmount(compound), 50) * weight;
+
+                score /= 1 + distance * 0.1f;
+                if (score > chunkScore)
+                {
+                    chunkScore = score;
+                    chunkPoint = chunkPosition.Position;
+                }
+            });
+
+        if (chunkPoint != null && chunkScore > bestScore)
+        {
+            SwimTowards(ref control, here, chunkPoint.Value);
+            if ((chunkPoint.Value - here).Length() < ChunkEngulfDistance)
+                StartEngulf(stage, ref control);
+            else
+                StopEngulfIfOurs(stage);
+
+            CurrentActivity = "going for a chunk";
+            return;
+        }
+
+        StopEngulfIfOurs(stage);
+
+        if (bestPoint != null && bestScore > 0.001f)
+        {
+            SwimTowards(ref control, here, bestPoint.Value);
+            CurrentActivity = "following a compound cloud";
+            return;
+        }
+
+        Wander(ref control, here, now);
+        CurrentActivity = "searching (nothing wanted nearby)";
+    }
+
+    private void Hunt(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now)
+    {
+        int myHexes = Math.Max(1, HexCount(player));
+        uint mySpecies = player.Get<SpeciesMember>().ID;
+
+        Vector3? preyPoint = null;
+        float preyDistance = float.MaxValue;
+        stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, SpeciesMember>(),
+            (Entity entity, ref WorldPosition preyPosition, ref SpeciesMember member) =>
+            {
+                if (entity == player || member.ID == mySpecies || entity.Has<MicrobeColonyMember>())
+                    return;
+
+                if (entity.Has<Health>() && entity.Get<Health>().Dead)
+                    return;
+
+                if (HexCount(entity) * Constants.ENGULF_SIZE_RATIO_REQ > myHexes)
+                    return;
+
+                float distance = (preyPosition.Position - here).Length();
+                if (distance < preyDistance && distance < 90)
+                {
+                    preyDistance = distance;
+                    preyPoint = preyPosition.Position;
+                }
+            });
+
+        if (preyPoint == null)
+        {
+            StopEngulfIfOurs(stage);
+            Wander(ref control, here, now);
+            CurrentActivity = "searching for prey";
+            return;
+        }
+
+        SwimTowards(ref control, here, preyPoint.Value);
+        if (preyDistance < 20)
+            StartEngulf(stage, ref control);
+        else
+            StopEngulfIfOurs(stage);
+
+        CurrentActivity = "chasing prey";
+    }
+
+    private void Wander(ref MicrobeControl control, Vector3 here, double now)
+    {
+        if (now > wanderUntil)
+        {
+            float angle = (float)(random.NextDouble() * Mathf.Tau);
+            wanderDirection = new Vector3(Mathf.Sin(angle), 0, -Mathf.Cos(angle));
+            wanderUntil = now + 4 + random.NextDouble() * 4;
+        }
+
+        SwimTowards(ref control, here, here + wanderDirection * 30);
+        CurrentActivity ??= "wandering";
+    }
+
+    private Vector3? FindThreat(MicrobeStage stage, Entity player, Vector3 here)
+    {
+        int myHexes = Math.Max(1, HexCount(player));
+        uint mySpecies = player.Get<SpeciesMember>().ID;
+        Vector3? closest = null;
+        float closestDistance = ThreatDistance;
+
+        stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, SpeciesMember>(),
+            (Entity entity, ref WorldPosition otherPosition, ref SpeciesMember member) =>
+            {
+                if (entity == player || member.ID == mySpecies)
+                    return;
+
+                if (entity.Has<MicrobeColonyMember>() && !entity.Has<MicrobeColony>())
+                    return;
+
+                if (HexCount(entity) < myHexes * Constants.ENGULF_SIZE_RATIO_REQ)
+                    return;
+
+                float distance = (otherPosition.Position - here).Length();
+                if (distance < closestDistance)
+                {
+                    closestDistance = distance;
+                    closest = otherPosition.Position;
+                }
+            });
+
+        return closest;
+    }
+
+    private void SwimTowards(ref MicrobeControl control, Vector3 here, Vector3 target)
+    {
+        target.Y = here.Y;
+        control.LookAtPoint = target;
+        control.MovementDirection = Forward;
+    }
+
+    private void StartEngulf(MicrobeStage stage, ref MicrobeControl control)
+    {
+        if (control.State == MicrobeState.Engulf)
+            return;
+
+        stage.GetNodeOrNull<PlayerMicrobeInput>("PlayerMicrobeInput")?.ToggleEngulf();
+        weEngulfing = true;
+    }
+
+    private void StopEngulfIfOurs(MicrobeStage? stage)
+    {
+        if (!weEngulfing || stage == null || !stage.HasAlivePlayer)
+            return;
+
+        if (stage.Player.Get<MicrobeControl>().State == MicrobeState.Engulf)
+            stage.GetNodeOrNull<PlayerMicrobeInput>("PlayerMicrobeInput")?.ToggleEngulf();
+
+        weEngulfing = false;
+    }
+
+    private void SetMode(string mode)
+    {
+        if (Mode != mode)
+            Log("goal", $"Goal set to {mode}");
+
+        Mode = mode;
+        CurrentActivity = null;
+    }
+
+    /// <summary>
+    ///   While Claude is in control the keyboard is ignored, so player input can't fight the autopilot
+    /// </summary>
+    private void ApplyInputState(MicrobeStage? stage)
+    {
+        if (!InControl || stage == null)
+            return;
+
+        var input = stage.GetNodeOrNull<PlayerMicrobeInput>("PlayerMicrobeInput");
+        if (input == null || input == disabledInput || !input.IsInsideTree())
+            return;
+
+        InputManager.UnregisterReceiver(input);
+        disabledInput = input;
+    }
+
+    private void Log(string type, string message)
+    {
+        events.Add(new { time = DateTime.Now.ToString("HH:mm:ss"), type, message });
+        if (events.Count > MaxEvents)
+            events.RemoveAt(0);
+
+        GD.Print("[ClaudeBridge] ", type, ": ", message);
+    }
+}

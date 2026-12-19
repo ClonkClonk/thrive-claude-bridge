@@ -18,6 +18,19 @@ from mcp.server.mcpserver import MCPServer
 
 BASE_URL = os.environ.get("CLAUDE_BRIDGE_URL", "http://localhost:47811")
 TIMEOUT_SECONDS = 10
+TOKEN_FILE = os.environ.get(
+    "CLAUDE_BRIDGE_TOKEN_FILE",
+    os.path.join(os.environ.get("APPDATA", ""), "Thrive", "mods", "ClaudeBridge", "bridge_token.txt"),
+)
+
+
+def _token() -> str:
+    # The mod writes a fresh token each time Thrive starts, so read it on every call
+    try:
+        with open(TOKEN_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 mcp = MCPServer("thrive")
 
@@ -61,6 +74,88 @@ def scan_surroundings(radius: float = 80) -> str:
     compound clouds around my cell, including the strongest direction for each compound.
     dx/dz are world offsets from my cell; -z is north. radius is clamped to 5..300."""
     return _get("/surroundings", radius=radius)
+
+
+def _control(path: str, **params) -> str:
+    return _get(path, token=_token(), **params)
+
+
+@mcp.tool()
+def autopilot_status() -> str:
+    """Show whether Claude is in control, the current goal and activity, and the auto-pause settings."""
+    return _get("/autopilot")
+
+
+@mcp.tool()
+def get_events(clear: bool = False) -> str:
+    """Recent game events seen by the bridge (death, editor ready, threat, auto pauses, goals).
+    Set clear=true to empty the list after reading."""
+    return _get("/events", clear="true" if clear else None)
+
+
+@mcp.tool()
+def take_control() -> str:
+    """Take control of the player cell. The keyboard is ignored until release_control."""
+    return _control("/control/take")
+
+
+@mcp.tool()
+def release_control() -> str:
+    """Give control of the cell back to the human player."""
+    return _control("/control/release")
+
+
+@mcp.tool()
+def pause() -> str:
+    """Pause the game so there is time to think."""
+    return _control("/pause")
+
+
+@mcp.tool()
+def resume() -> str:
+    """Resume the game after a pause made by Claude or an auto pause."""
+    return _control("/resume")
+
+
+@mcp.tool()
+def set_goal(mode: str, compounds: str | None = None, x: float | None = None, z: float | None = None) -> str:
+    """Give the autopilot a goal. It steers in real time and always flees from cells big enough to
+    engulf me. Modes:
+    - idle: stay still
+    - gather: collect compounds, e.g. compounds="Ammonia,Phosphates" (follows clouds, goes for chunks)
+    - hunt: chase and engulf cells of other species small enough to engulf
+    - wander: swim around randomly
+    - move_to: swim to world position x, z (-z is north)"""
+    return _control("/goal", mode=mode, compounds=compounds, x=x, z=z)
+
+
+@mcp.tool()
+def do_action(name: str) -> str:
+    """Use a cell ability like the matching key: toggle_engulf, toxin, siderophore, toggle_mucocyst,
+    eject_engulfed, toggle_binding, unbind_all."""
+    return _control("/action", name=name)
+
+
+@mcp.tool()
+def configure_autopilot(
+    pause_on_threat: bool | None = None,
+    pause_on_editor_ready: bool | None = None,
+    pause_on_death: bool | None = None,
+    checkpoint_seconds: float | None = None,
+) -> str:
+    """Choose when the game pauses automatically for a decision. checkpoint_seconds pauses after that
+    many seconds of play (0 = off)."""
+
+    def b(value):
+        return None if value is None else ("true" if value else "false")
+
+    return _control(
+        "/settings",
+        pauseOnThreat=b(pause_on_threat),
+        pauseOnEditorReady=b(pause_on_editor_ready),
+        pauseOnDeath=b(pause_on_death),
+        checkpointSeconds=checkpoint_seconds,
+    )
 
 
 if __name__ == "__main__":
