@@ -213,23 +213,7 @@ public static class StateReader
         if (patch == null)
             return null;
 
-        var species = patch.SpeciesInPatch
-            .OrderByDescending(s => s.Value)
-            .Take(12)
-            .Select(s => new
-            {
-                name = s.Key.FormattedName,
-                population = s.Value,
-                isMe = s.Key == world.PlayerSpecies,
-            });
-
-        return new
-        {
-            name = patch.Name.ToString(),
-            biome = patch.BiomeType.ToString(),
-            depthMeters = patch.Depth,
-            species,
-        };
+        return PatchBridge.DescribePatch(patch, world.PlayerSpecies);
     }
 
     private static object ReadClouds(MicrobeStage stage, Vector3 playerPosition)

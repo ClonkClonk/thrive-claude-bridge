@@ -144,6 +144,9 @@ public class ClaudeBridgeMod : IMod
             ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0));
         Controlled(bridge, "/editor/membrane", request => EditorBridge.SetMembrane(modInterface!.CurrentScene,
             request.QueryString["membrane"] ?? string.Empty));
+        bridge.OnMainThread("/editor/patches", _ => PatchBridge.ListPatches(modInterface!.CurrentScene));
+        Controlled(bridge, "/editor/migrate", request => PatchBridge.Migrate(modInterface!.CurrentScene,
+            ReadInt(request, "patch") ?? -1));
         Controlled(bridge, "/editor/undo", _ => EditorBridge.Undo(modInterface!.CurrentScene, false));
         Controlled(bridge, "/editor/redo", _ => EditorBridge.Undo(modInterface!.CurrentScene, true));
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,

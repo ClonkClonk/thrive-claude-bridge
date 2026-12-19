@@ -197,6 +197,19 @@ def set_membrane(membrane: str) -> str:
 
 
 @mcp.tool()
+def list_patches() -> str:
+    """In the editor: the current patch and every patch I can migrate to, each with its compounds
+    (light, gases, clouds), depth and species populations."""
+    return _get("/editor/patches")
+
+
+@mcp.tool()
+def migrate_to_patch(patch_id: int) -> str:
+    """In the editor: move my species to another reachable patch (id from list_patches)."""
+    return _control("/editor/migrate", patch=patch_id)
+
+
+@mcp.tool()
 def undo_edit(redo: bool = False) -> str:
     """Undo the last editor action (or redo with redo=true)."""
     return _control("/editor/redo" if redo else "/editor/undo")

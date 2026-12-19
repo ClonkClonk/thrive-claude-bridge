@@ -33,6 +33,7 @@ Editor (Mikroben):
 | `/editor/place?organelle=…&q=…&r=…&rotation=…` | Organell setzen |
 | `/editor/remove?q=…&r=…` | Organell entfernen |
 | `/editor/membrane?membrane=…` | Membran wechseln |
+| `/editor/patches`, `/editor/migrate?patch=ID` | Erreichbare Patches mit Stoffwerten, Umzug |
 | `/editor/undo`, `/editor/redo` | Rückgängig, wiederholen |
 | `/editor/finish` | Editor verlassen (`allowNegativeAtp=true` nur bewusst) |
 
