@@ -189,6 +189,8 @@ public class ClaudeBridgeMod : IMod
             request.QueryString["from"] ?? string.Empty, request.QueryString["name"] ?? string.Empty));
         Controlled(bridge, "/multi/edit", request => MulticellularBridge.EditType(modInterface!.CurrentScene,
             request.QueryString["type"] ?? string.Empty));
+        Controlled(bridge, "/multi/reproduction", request => MulticellularBridge.SetReproduction(
+            modInterface!.CurrentScene, request.QueryString["method"] ?? "", ReadInt(request, "budSize")));
         Controlled(bridge, "/multi/body", _ => MulticellularBridge.ToBodyPlan(modInterface!.CurrentScene));
 
         Controlled(bridge, "/multicellular/become", _ => StageBridge.BecomeMulticellular(modInterface!.CurrentScene,

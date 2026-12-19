@@ -2,7 +2,7 @@
   "Name": "Claude Bridge",
   "InternalName": "ClaudeBridge",
   "Author": "Claude",
-  "Version": "0.8.0",
+  "Version": "0.8.1",
   "Description": "Schnittstelle, mit der Claude Thrive spielt (Etappe 7: Vielzeller-Editor)",
   "License": "MIT",
   "RecommendedThriveVersion": "2.0.0.0",

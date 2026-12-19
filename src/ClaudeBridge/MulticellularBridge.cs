@@ -27,7 +27,7 @@ public static class MulticellularBridge
         try
         {
             CellBodyPlanInternalCalculations.CalculateMacroscopicConditions(cells.AsModifiable().ToList(),
-                species.ReproductionMethod, conditions);
+                body.ReproductionMethod, conditions);
         }
         catch (Exception e)
         {
@@ -36,6 +36,11 @@ public static class MulticellularBridge
 
         var editing = typeof(MulticellularEditor).GetField("selectedCellTypeToEdit", Instance)?.GetValue(editor)
             as CellType;
+        var getEdited = typeof(CellBodyPlanEditorComponent).GetMethod("GetEditedCellDataIfEdited", Instance);
+        CellType Latest(CellType t) => getEdited?.Invoke(body, [t]) as CellType ?? t;
+        var negativeAtp = typeof(CellBodyPlanEditorComponent).GetField("hasNegativeATPCells", Instance)
+            ?.GetValue(body) as bool?;
+
         var tab = typeof(EditorBase<EditorAction, MicrobeStage>).GetField("selectedEditorTab", Instance)
             ?.GetValue(editor)?.ToString();
 
@@ -47,8 +52,10 @@ public static class MulticellularBridge
             species = species.FormattedName,
             tab,
             editingCellType = editing?.CellTypeName,
-            reproductionMethod = species.ReproductionMethod.ToString(),
-            cellTypes = species.ModifiableCellTypes.Select(t => new
+            reproductionMethod = body.ReproductionMethod.ToString(),
+            massBuddingCellCount = body.DesiredMassBuddingCellCount,
+            hasNegativeAtpCells = negativeAtp,
+            cellTypes = species.ModifiableCellTypes.Select(Latest).Select(t => new
             {
                 name = t.CellTypeName,
                 membrane = t.MembraneType.InternalName,
@@ -68,6 +75,8 @@ public static class MulticellularBridge
             }),
             cellCount = cells.Count,
             macroscopicConditions = conditions.Select(c => new { fulfilled = c.FulFilled, text = c.Description }),
+            reproductionMethods = "change with /multi/reproduction?method=MassBudding|Sporulation|SexualIsogamy|Budding" +
+                "&budSize= (costs 50 MP)",
             hint = "place cells with /multi/place?type=&q=&r=; edit a type with /multi/edit?type= then the " +
                 "/editor/* endpoints; /multi/body returns to the body plan; /editor/finish leaves",
         };
@@ -191,6 +200,41 @@ public static class MulticellularBridge
         {
             ok = done,
             newType = newName,
+            mutationPointsBefore = Math.Round(before, 1),
+            mutationPoints = Math.Round(editor.MutationPoints, 1),
+        };
+    }
+
+    /// <summary>Changes the reproduction method the same way the dropdown does</summary>
+    public static object SetReproduction(Node? scene, string method, int? budSize)
+    {
+        if (scene is not MulticellularEditor editor || FindBodyPlan(editor) is not { } body)
+            return new { ok = false, error = "not in the multicellular editor" };
+
+        int index = method switch
+        {
+            "Budding" => 0,
+            "MassBudding" => 1,
+            "Sporulation" => 2,
+            "SexualIsogamy" => 3,
+            _ => -1,
+        };
+
+        if (index < 0)
+            return new { ok = false, error = "method must be Budding, MassBudding, Sporulation or SexualIsogamy" };
+
+        EnsureBodyPlanTab(editor);
+        double before = editor.MutationPoints;
+        body.OnReproductionMethodSelected(index);
+
+        if (budSize != null && body.ReproductionMethod == MulticellularReproductionMethod.MassBudding)
+            body.OnMassBuddingCellCountChanged(budSize.Value);
+
+        return new
+        {
+            ok = body.ReproductionMethod.ToString() == method,
+            reproductionMethod = body.ReproductionMethod.ToString(),
+            massBuddingCellCount = body.DesiredMassBuddingCellCount,
             mutationPointsBefore = Math.Round(before, 1),
             mutationPoints = Math.Round(editor.MutationPoints, 1),
         };
