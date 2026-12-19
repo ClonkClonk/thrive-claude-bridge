@@ -14,6 +14,7 @@
     <Reference Include="GodotSharp"><HintPath>$(ThriveRefs)/GodotSharp.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Arch"><HintPath>$(ThriveRefs)/Arch.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="ThriveScriptsShared"><HintPath>$(ThriveRefs)/ThriveScriptsShared.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharedBase"><HintPath>$(ThriveRefs)/SharedBase.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Arch.LowLevel"><HintPath>$(ThriveRefs)/Arch.LowLevel.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

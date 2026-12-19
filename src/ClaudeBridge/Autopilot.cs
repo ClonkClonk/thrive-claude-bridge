@@ -53,6 +53,11 @@ public sealed class Autopilot
 
     public bool PauseOnThreat { get; set; } = true;
 
+    /// <summary>
+    ///   How often engulf mode was switched on for a digestible chunk (for the journal)
+    /// </summary>
+    public int ChunksTargeted { get; private set; }
+
     public bool PauseOnEditorReady { get; set; } = true;
 
     public bool PauseOnDeath { get; set; } = true;
@@ -71,6 +76,7 @@ public sealed class Autopilot
             mode = Mode,
             activity = CurrentActivity,
             wantedCompounds = WantedCompounds.Select(c => c.ToString()),
+            chunksTargeted = ChunksTargeted,
             moveTarget = Mode == "move_to" ? new { x = MoveTarget.X, z = MoveTarget.Z } : null,
             settings = new
             {
@@ -395,34 +401,70 @@ public sealed class Autopilot
             }
         }
 
-        // Best chunk with a wanted compound (chunks are worth a detour as they hold a lot)
+        // Best engulfable thing I can actually swallow and digest (chunks, remnants, snow). Wanted compounds count
+        // fully, other useful compounds a little, so digestible material is eaten even when it is not on the list.
         Vector3? chunkPoint = null;
         float chunkScore = 0;
-        stage.WorldSimulation.EntitySystem.Query(
-            new QueryDescription().WithAll<WorldPosition, Engulfable, CompoundStorage>().WithNone<SpeciesMember>(),
-            (Entity entity, ref WorldPosition chunkPosition, ref CompoundStorage chunkStorage) =>
-            {
-                float distance = (chunkPosition.Position - here).Length();
-                if (distance > 70)
-                    return;
-
-                float score = 0;
-                foreach (var (compound, weight) in weights)
-                    score += Math.Min(chunkStorage.Compounds.GetCompoundAmount(compound), 50) * weight;
-
-                score /= 1 + distance * 0.1f;
-                if (score > chunkScore)
+        bool canEngulf = player.Has<CellProperties>() && player.Get<CellProperties>().MembraneType.CanEngulf;
+        if (canEngulf && player.Has<Engulfer>() && player.Has<OrganelleContainer>())
+        {
+            var engulfer = player.Get<Engulfer>();
+            var organelles = player.Get<OrganelleContainer>();
+            uint mySpecies = player.Get<SpeciesMember>().ID;
+            stage.WorldSimulation.EntitySystem.Query(
+                new QueryDescription().WithAll<WorldPosition, Engulfable, CompoundStorage>()
+                    .WithNone<SpeciesMember>(),
+                (Entity entity, ref WorldPosition chunkPosition, ref Engulfable engulfable,
+                    ref CompoundStorage chunkStorage) =>
                 {
-                    chunkScore = score;
-                    chunkPoint = chunkPosition.Position;
-                }
-            });
+                    float distance = (chunkPosition.Position - here).Length();
+                    if (distance > 70 || engulfable.PhagocytosisStep != PhagocytosisPhase.None)
+                        return;
+
+                    if (organelles.CanDigestObject(ref engulfable) != DigestCheckResult.Ok ||
+                        engulfer.CanEngulfObject(mySpecies, entity) != EngulfCheckResult.Ok)
+                    {
+                        return;
+                    }
+
+                    float score = 0;
+                    foreach (var pair in chunkStorage.Compounds.Compounds)
+                    {
+                        if (!storage.IsUseful(pair.Key))
+                            continue;
+
+                        float weight = weights.TryGetValue(pair.Key, out var w) ? w : 0.3f;
+                        score += Math.Min(pair.Value, 50) * weight;
+                    }
+
+                    if (engulfable.AdditionalEngulfableCompounds != null)
+                    {
+                        foreach (var pair in engulfable.AdditionalEngulfableCompounds)
+                        {
+                            float weight = weights.TryGetValue(pair.Key, out var w) ? w : 0.3f;
+                            score += Math.Min(pair.Value, 50) * weight;
+                        }
+                    }
+
+                    score /= 1 + distance * 0.1f;
+                    if (score > chunkScore)
+                    {
+                        chunkScore = score;
+                        chunkPoint = chunkPosition.Position;
+                    }
+                });
+        }
 
         if (chunkPoint != null && chunkScore > bestScore)
         {
             SwimTowards(ref control, here, chunkPoint.Value);
             if ((chunkPoint.Value - here).Length() < ChunkEngulfDistance)
+            {
+                if (control.State != MicrobeState.Engulf)
+                    ++ChunksTargeted;
+
                 StartEngulf(stage, ref control);
+            }
             else
                 StopEngulfIfOurs(stage);
 

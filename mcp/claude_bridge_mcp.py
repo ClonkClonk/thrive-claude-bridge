@@ -222,5 +222,24 @@ def finish_editing(allow_negative_atp: bool = False) -> str:
     return _control("/editor/finish", allowNegativeAtp="true" if allow_negative_atp else None)
 
 
+@mcp.tool()
+def get_tolerances() -> str:
+    """Environmental tolerances: current values, patch optimum, scores per category, slider limits and MP."""
+    return _get("/editor/tolerances")
+
+
+@mcp.tool()
+def set_tolerance(parameter: str, value: float) -> str:
+    """Move one tolerance slider like a player. parameter: temperature, temperatureRange, pressure,
+    pressureRange, oxygen or uv. The game clamps the value to what the remaining MP allow."""
+    return _control("/editor/tolerance", parameter=parameter, value=str(value))
+
+
+@mcp.tool()
+def optimize_tolerances(order: str = "temperature,pressure,oxygen,uv") -> str:
+    """Move the listed sliders towards the patch optimum in this order until MP run out."""
+    return _control("/editor/tolerances/optimize", order=order)
+
+
 if __name__ == "__main__":
     mcp.run()

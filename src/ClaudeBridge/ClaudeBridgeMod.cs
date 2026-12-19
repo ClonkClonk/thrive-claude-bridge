@@ -147,6 +147,20 @@ public class ClaudeBridgeMod : IMod
         bridge.OnMainThread("/editor/patches", _ => PatchBridge.ListPatches(modInterface!.CurrentScene));
         Controlled(bridge, "/editor/migrate", request => PatchBridge.Migrate(modInterface!.CurrentScene,
             ReadInt(request, "patch") ?? -1));
+        bridge.OnMainThread("/editor/tolerances", _ => ToleranceBridge.GetState(modInterface!.CurrentScene));
+        Controlled(bridge, "/editor/tolerance", request =>
+        {
+            if (!float.TryParse(request.QueryString["value"], NumberStyles.Float, CultureInfo.InvariantCulture,
+                    out var value))
+            {
+                return new { ok = false, error = "value missing" };
+            }
+
+            return ToleranceBridge.Set(modInterface!.CurrentScene, request.QueryString["parameter"] ?? string.Empty,
+                value);
+        });
+        Controlled(bridge, "/editor/tolerances/optimize", request => ToleranceBridge.Optimize(
+            modInterface!.CurrentScene, request.QueryString["order"] ?? "temperature,pressure,oxygen,uv"));
         Controlled(bridge, "/editor/undo", _ => EditorBridge.Undo(modInterface!.CurrentScene, false));
         Controlled(bridge, "/editor/redo", _ => EditorBridge.Undo(modInterface!.CurrentScene, true));
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
