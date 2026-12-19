@@ -362,6 +362,14 @@ public static class EditorBridge
         if (definition == null)
             return new { ok = false, error = "unknown organelle", organelle = organelleName };
 
+        // Fair play: only organelles the player has unlocked may be placed
+        var game = editor.CurrentGame;
+        if (!game.GameWorld.UnlockProgress.IsUnlocked(definition, ((ICellEditorData)editor).UnlocksDataSource, game,
+                false))
+        {
+            return new { ok = false, error = "organelle is not unlocked yet", organelle = organelleName };
+        }
+
         double before = editor.MutationPoints;
         var template = new OrganelleTemplate(definition, new Hex(q, r), ((rotation % 6) + 6) % 6);
 
