@@ -414,6 +414,9 @@ public sealed class Autopilot
             if (health < healthAtLastCheck - 3)
             {
                 Log("damage", $"Health {healthAtLastCheck:0.#} -> {health:0.#} (ATP {atp:0.##}, " +
+                    $"glucose {bag.GetCompoundAmount(Compound.Glucose):0.##}, " +
+                    $"H2S {bag.GetCompoundAmount(Compound.Hydrogensulfide):0.##}, " +
+                    $"heat {bag.GetCompoundAmount(Compound.Temperature):0.##}, " +
                     $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)})");
                 healthAtLastCheck = health;
             }
