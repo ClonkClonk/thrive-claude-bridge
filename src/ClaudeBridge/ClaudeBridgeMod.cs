@@ -1,49 +1,47 @@
 namespace ClaudeBridge;
 
 using System;
-using System.Net;
-using System.Text;
-using System.Text.Json;
-using System.Threading;
+using System.Globalization;
 using Godot;
 
 /// <summary>
-///   Stage 1 "hello world" of the ClaudeBridge: shows a marker in the game and answers a local ping,
-///   so we can check that code mods load in this Thrive build and that the local server works.
+///   Entry point of the ClaudeBridge mod. Starts the local server and shows a small marker in the game.
 /// </summary>
 public class ClaudeBridgeMod : IMod
 {
     public const int Port = 47811;
+    public const int Stage = 2;
 
     private IModInterface? modInterface;
-    private HttpListener? listener;
-    private Thread? listenerThread;
+    private MainThreadDispatcher? dispatcher;
+    private BridgeServer? server;
     private CanvasLayer? overlay;
     private volatile string currentSceneName = "unknown";
     private DateTime startedAt;
+    private string modVersion = "?";
 
     public bool Initialize(IModInterface modInterface, ModInfo currentModInfo)
     {
         this.modInterface = modInterface;
         startedAt = DateTime.UtcNow;
-        GD.Print("[ClaudeBridge] Initialize, mod version ", currentModInfo.Version);
+        modVersion = currentModInfo.Version;
+        GD.Print("[ClaudeBridge] Initialize, mod version ", modVersion);
 
         modInterface.OnSceneChanged += OnSceneChanged;
 
         try
         {
-            listener = new HttpListener();
-            listener.Prefixes.Add($"http://localhost:{Port}/");
-            listener.Start();
-            listenerThread = new Thread(ListenLoop) { IsBackground = true, Name = "ClaudeBridgeHttp" };
-            listenerThread.Start();
-            GD.Print("[ClaudeBridge] Listening on http://localhost:", Port, "/ping");
+            dispatcher = new MainThreadDispatcher(modInterface.SceneTree);
+            server = new BridgeServer(Port, dispatcher);
+            RegisterRoutes(server);
+            server.Start();
+            GD.Print("[ClaudeBridge] Listening on http://localhost:", Port, "/");
         }
         catch (Exception e)
         {
             // The marker still shows, so a failing server is visible separately from a failing mod load
             GD.PrintErr("[ClaudeBridge] Could not start local server: ", e);
-            listener = null;
+            server = null;
         }
 
         return true;
@@ -54,17 +52,10 @@ public class ClaudeBridgeMod : IMod
         if (modInterface != null)
             modInterface.OnSceneChanged -= OnSceneChanged;
 
-        try
-        {
-            listener?.Stop();
-            listener?.Close();
-        }
-        catch (Exception e)
-        {
-            GD.PrintErr("[ClaudeBridge] Error stopping server: ", e);
-        }
-
-        listener = null;
+        server?.Dispose();
+        server = null;
+        dispatcher?.Dispose();
+        dispatcher = null;
 
         if (overlay != null && GodotObject.IsInstanceValid(overlay))
             overlay.QueueFree();
@@ -81,8 +72,8 @@ public class ClaudeBridgeMod : IMod
         overlay = new CanvasLayer { Layer = 128, Name = "ClaudeBridgeOverlay" };
         var label = new Label
         {
-            Text = listener != null ?
-                $"ClaudeBridge aktiv (localhost:{Port})" :
+            Text = server != null ?
+                $"ClaudeBridge aktiv (localhost:{Port}, Etappe {Stage})" :
                 "ClaudeBridge geladen, Server-Fehler (siehe Log)",
             Position = new Vector2(12, 8),
         };
@@ -94,66 +85,34 @@ public class ClaudeBridgeMod : IMod
         modInterface!.SceneTree.Root.CallDeferred(Node.MethodName.AddChild, overlay);
     }
 
+    private void RegisterRoutes(BridgeServer bridge)
+    {
+        bridge.OnBackground("/ping", _ => new
+        {
+            ok = true,
+            mod = "ClaudeBridge",
+            version = modVersion,
+            stage = Stage,
+            scene = currentSceneName,
+            uptimeSeconds = (int)(DateTime.UtcNow - startedAt).TotalSeconds,
+        });
+
+        bridge.OnMainThread("/state", _ => StateReader.GetState(modInterface!.CurrentScene));
+
+        bridge.OnMainThread("/surroundings", request =>
+        {
+            float radius = 80;
+            var raw = request.QueryString["radius"];
+            if (raw != null && float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+                radius = Math.Clamp(parsed, 5, 300);
+
+            return StateReader.GetSurroundings(modInterface!.CurrentScene, radius);
+        });
+    }
+
     private void OnSceneChanged(Node newScene)
     {
         currentSceneName = newScene.Name;
         GD.Print("[ClaudeBridge] Scene changed to ", currentSceneName);
-    }
-
-    private void ListenLoop()
-    {
-        while (listener is { IsListening: true })
-        {
-            HttpListenerContext context;
-            try
-            {
-                context = listener.GetContext();
-            }
-            catch (Exception)
-            {
-                // Listener was stopped
-                return;
-            }
-
-            try
-            {
-                HandleRequest(context);
-            }
-            catch (Exception e)
-            {
-                GD.PrintErr("[ClaudeBridge] Request failed: ", e);
-            }
-        }
-    }
-
-    private void HandleRequest(HttpListenerContext context)
-    {
-        var path = context.Request.Url?.AbsolutePath ?? "/";
-        object body;
-        int status = 200;
-
-        if (path == "/ping")
-        {
-            body = new
-            {
-                ok = true,
-                mod = "ClaudeBridge",
-                stage = 1,
-                scene = currentSceneName,
-                uptimeSeconds = (int)(DateTime.UtcNow - startedAt).TotalSeconds,
-            };
-        }
-        else
-        {
-            status = 404;
-            body = new { ok = false, error = "unknown path", path };
-        }
-
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(body));
-        context.Response.StatusCode = status;
-        context.Response.ContentType = "application/json; charset=utf-8";
-        context.Response.ContentLength64 = bytes.Length;
-        context.Response.OutputStream.Write(bytes, 0, bytes.Length);
-        context.Response.OutputStream.Close();
     }
 }
