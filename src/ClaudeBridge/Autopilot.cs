@@ -21,6 +21,9 @@ public sealed class Autopilot
     private const float ArriveDistance = 4;
     private const float ThreatDistance = 45;
     private const float ChunkEngulfDistance = 14;
+    private const float HazardScanDistance = 60;
+    private const float HazardFleeDistance = 16;
+    private const float HazardCloudClearance = 12;
     private const float PreyValue = 40;
     private const int MaxEvents = 60;
     private const float RestBelowAtp = 0.2f;
@@ -32,6 +35,7 @@ public sealed class Autopilot
     private readonly List<object> events = new();
     private readonly Random random = new();
     private readonly Dictionary<Compound, float> cloudSample = new();
+    private readonly List<Vector3> hazards = new();
 
     private PlayerMicrobeInput? disabledInput;
     private bool weEngulfing;
@@ -434,7 +438,7 @@ public sealed class Autopilot
                     $"H2S {bag.GetCompoundAmount(Compound.Hydrogensulfide):0.##}, " +
                     $"heat {bag.GetCompoundAmount(Compound.Temperature):0.##}, " +
                     $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)}, " +
-                    $"sources: {DamageSources(player)})");
+                    $"sources: {DamageSources(player)}, touch hazards nearby: {hazards.Count})");
                 healthAtLastCheck = health;
             }
             else if (health > healthAtLastCheck)
@@ -480,6 +484,39 @@ public sealed class Autopilot
             StopEngulfIfOurs(stage);
             CurrentActivity = "fleeing";
             return;
+        }
+
+        // Touch hazards (ice shards, radioactive or toxic chunks) hurt on contact: steer clear of them first
+        hazards.Clear();
+        stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, DamageOnTouch>(),
+            (Entity entity, ref WorldPosition hazardPosition, ref DamageOnTouch damage) =>
+            {
+                if (entity == player || damage.DamageAmount <= 0)
+                    return;
+
+                if ((hazardPosition.Position - here).Length() < HazardScanDistance)
+                    hazards.Add(hazardPosition.Position);
+            });
+
+        if (Mode != "idle" && hazards.Count > 0)
+        {
+            var push = Vector3.Zero;
+            foreach (var hazard in hazards)
+            {
+                var away = here - hazard;
+                away.Y = 0;
+                float distance = away.Length();
+                if (distance < HazardFleeDistance && distance > 0.01f)
+                    push += away / (distance * distance);
+            }
+
+            if (push.LengthSquared() > 0)
+            {
+                SwimTowards(ref control, here, here + push.Normalized() * 30);
+                StopEngulfIfOurs(stage);
+                CurrentActivity = "avoiding a hazard";
+                return;
+            }
         }
 
         // Resting only helps when there is fuel to turn into ATP. Without glucose the cell must find food instead.
@@ -586,6 +623,9 @@ public sealed class Autopilot
             {
                 cloudSample.Clear();
                 var point = here + direction * distance;
+                if (NearHazard(point))
+                    continue;
+
                 clouds.GetAllAvailableAt(point, cloudSample, true);
                 float score = 0;
                 foreach (var entry in cloudSample)
@@ -615,7 +655,7 @@ public sealed class Autopilot
             uint mySpecies = player.Get<SpeciesMember>().ID;
             stage.WorldSimulation.EntitySystem.Query(
                 new QueryDescription().WithAll<WorldPosition, Engulfable, CompoundStorage>()
-                    .WithNone<SpeciesMember>(),
+                    .WithNone<SpeciesMember, DamageOnTouch>(),
                 (Entity entity, ref WorldPosition chunkPosition, ref Engulfable engulfable,
                     ref CompoundStorage chunkStorage) =>
                 {
@@ -874,6 +914,17 @@ public sealed class Autopilot
             });
 
         return closest;
+    }
+
+    private bool NearHazard(Vector3 point)
+    {
+        foreach (var hazard in hazards)
+        {
+            if ((hazard - point).Length() < HazardCloudClearance)
+                return true;
+        }
+
+        return false;
     }
 
     private static string DamageSources(Entity player)
