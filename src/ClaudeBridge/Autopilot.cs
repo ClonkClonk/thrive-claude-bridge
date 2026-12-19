@@ -20,7 +20,8 @@ public sealed class Autopilot
 
     private const float ArriveDistance = 4;
     private const float ThreatDistance = 45;
-    private const float ChunkEngulfDistance = 12;
+    private const float ChunkEngulfDistance = 14;
+    private const float PreyValue = 40;
     private const int MaxEvents = 60;
     private const float RestBelowAtp = 0.2f;
     private const float ResumeAboveAtp = 0.75f;
@@ -573,6 +574,33 @@ public sealed class Autopilot
                     {
                         chunkScore = score;
                         chunkPoint = chunkPosition.Position;
+                    }
+                });
+
+            // Smaller cells of other species are digestible food too: their organelles turn into ammonia and
+            // phosphates, exactly what reproduction needs
+            stage.WorldSimulation.EntitySystem.Query(
+                new QueryDescription().WithAll<WorldPosition, Engulfable, SpeciesMember>(),
+                (Entity entity, ref WorldPosition preyPosition, ref Engulfable engulfable, ref SpeciesMember member) =>
+                {
+                    if (entity == player || member.ID == mySpecies)
+                        return;
+
+                    float distance = (preyPosition.Position - here).Length();
+                    if (distance > 45 || engulfable.PhagocytosisStep != PhagocytosisPhase.None)
+                        return;
+
+                    if (organelles.CanDigestObject(ref engulfable) != DigestCheckResult.Ok ||
+                        engulfer.CanEngulfObject(mySpecies, entity) != EngulfCheckResult.Ok)
+                    {
+                        return;
+                    }
+
+                    float score = PreyValue / (1 + distance * 0.1f);
+                    if (score > chunkScore)
+                    {
+                        chunkScore = score;
+                        chunkPoint = preyPosition.Position;
                     }
                 });
         }
