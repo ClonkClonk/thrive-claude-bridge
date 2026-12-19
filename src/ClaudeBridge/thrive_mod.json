@@ -1,0 +1,13 @@
+{
+  "Name": "Claude Bridge",
+  "InternalName": "ClaudeBridge",
+  "Author": "Claude",
+  "Version": "0.1.0",
+  "Description": "Schnittstelle, mit der Claude Thrive spielt (Etappe 1: Hallo Welt)",
+  "License": "MIT",
+  "RecommendedThriveVersion": "2.0.0.0",
+  "MinimumThriveVersion": "2.0.0.0",
+  "ModAssembly": "ClaudeBridge.dll",
+  "AssemblyModClass": "ClaudeBridge.ClaudeBridgeMod",
+  "RequiresRestart": true
+}

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Built against Thrive 2.0.0.0 (Steam), which runs on .NET 10 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>ClaudeBridge</AssemblyName>
+    <RootNamespace>ClaudeBridge</RootNamespace>
+    <ThriveRefs Condition="'$(ThriveRefs)' == ''">$(MSBuildThisFileDirectory)../../refs</ThriveRefs>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Thrive"><HintPath>$(ThriveRefs)/Thrive.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GodotSharp"><HintPath>$(ThriveRefs)/GodotSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Arch"><HintPath>$(ThriveRefs)/Arch.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Arch.LowLevel"><HintPath>$(ThriveRefs)/Arch.LowLevel.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
