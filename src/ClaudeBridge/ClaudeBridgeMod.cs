@@ -161,6 +161,17 @@ public class ClaudeBridgeMod : IMod
         });
         Controlled(bridge, "/editor/tolerances/optimize", request => ToleranceBridge.Optimize(
             modInterface!.CurrentScene, request.QueryString["order"] ?? "temperature,pressure,oxygen,uv"));
+        bridge.OnMainThread("/editor/behaviour", _ => BehaviourBridge.GetState(modInterface!.CurrentScene));
+        Controlled(bridge, "/editor/behaviour/set", request =>
+        {
+            if (!float.TryParse(request.QueryString["value"], NumberStyles.Float, CultureInfo.InvariantCulture,
+                    out var value))
+            {
+                return new { ok = false, error = "value missing" };
+            }
+
+            return BehaviourBridge.Set(modInterface!.CurrentScene, request.QueryString["name"] ?? string.Empty, value);
+        });
         Controlled(bridge, "/editor/undo", _ => EditorBridge.Undo(modInterface!.CurrentScene, false));
         Controlled(bridge, "/editor/redo", _ => EditorBridge.Undo(modInterface!.CurrentScene, true));
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
