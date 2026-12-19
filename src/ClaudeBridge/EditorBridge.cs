@@ -298,6 +298,10 @@ public static class EditorBridge
         double before = editor.MutationPoints;
         var template = new OrganelleTemplate(definition, new Hex(q, r), ((rotation % 6) + 6) % 6);
 
+        // The preview mode (eye button) blocks all hex edits
+        if (cell.MicrobePreviewMode)
+            cell.MicrobePreviewMode = false;
+
         var create = typeof(CellEditorComponent).GetMethod("CreatePlaceActionIfPossible", Instance);
         if (create == null)
             return new { ok = false, error = "CreatePlaceActionIfPossible not found in this Thrive version" };
