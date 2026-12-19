@@ -631,7 +631,10 @@ public sealed class Autopilot
                             continue;
 
                         float weight = weights.TryGetValue(pair.Key, out var w) ? w : 0.3f;
-                        score += Math.Min(pair.Value, 50) * weight;
+
+                        // Energy chunks (H2S, glucose) feed the cell for a long time: value them highly
+                        bool energy = pair.Key == Compound.Hydrogensulfide || pair.Key == Compound.Glucose;
+                        score += Math.Min(pair.Value, energy ? 200 : 50) * weight * (energy ? 3 : 1);
                     }
 
                     if (engulfable.AdditionalEngulfableCompounds != null)
