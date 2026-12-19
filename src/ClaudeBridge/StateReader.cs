@@ -152,6 +152,32 @@ public static class StateReader
         };
     }
 
+    /// <summary>
+    ///   Fraction 0..1 of the compounds needed for reproduction, or null when it can't be calculated
+    /// </summary>
+    public static float? ReproductionProgress(MicrobeStage stage)
+    {
+        try
+        {
+            var player = stage.Player;
+            var gathered = new Dictionary<Compound, float>();
+            var total = new Dictionary<Compound, float>();
+            player.Get<OrganelleContainer>().CalculateReproductionProgress(
+                ref player.Get<ReproductionStatus>(), ref player.Get<SpeciesMember>(), player,
+                player.Get<CompoundStorage>().Compounds, stage.GameWorld.WorldSettings, gathered, total);
+
+            float totalNeeded = total.Values.Sum();
+            if (totalNeeded <= 0)
+                return null;
+
+            return total.Keys.Sum(k => Math.Min(gathered.GetValueOrDefault(k), total[k])) / totalNeeded;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static object ReadPlayer(MicrobeStage stage)
     {
         var player = stage.Player;

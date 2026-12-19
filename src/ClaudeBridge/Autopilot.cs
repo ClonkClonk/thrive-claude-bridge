@@ -43,6 +43,8 @@ public sealed class Autopilot
     private bool lastThreat;
     private bool pausedByUs;
     private bool resting;
+    private double lastSampleTime = double.MinValue;
+    private readonly List<(double Time, float Progress)> reproductionSamples = new();
     private float lastHealth;
     private float lastAtp;
 
@@ -70,6 +72,11 @@ public sealed class Autopilot
 
     public bool PauseOnEditorReady { get; set; } = true;
 
+    /// <summary>
+    ///   Go into the editor as soon as reproduction is complete (the world is frozen there)
+    /// </summary>
+    public bool AutoEnterEditor { get; set; } = true;
+
     public bool PauseOnDeath { get; set; } = true;
 
     /// <summary>
@@ -88,12 +95,15 @@ public sealed class Autopilot
             wantedCompounds = WantedCompounds.Select(c => c.ToString()),
             chunksTargeted = ChunksTargeted,
             restCount = RestCount,
+            reproductionProgress = reproductionSamples.Count > 0 ? Math.Round(reproductionSamples[^1].Progress, 2) : (double?)null,
+            editorEtaSeconds = EditorEtaSeconds(),
             resting,
             moveTarget = Mode == "move_to" ? new { x = MoveTarget.X, z = MoveTarget.Z } : null,
             settings = new
             {
                 pauseOnThreat = PauseOnThreat,
                 pauseOnEditorReady = PauseOnEditorReady,
+                autoEnterEditor = AutoEnterEditor,
                 pauseOnDeath = PauseOnDeath,
                 checkpointSeconds = CheckpointSeconds,
             },
@@ -265,8 +275,15 @@ public sealed class Autopilot
         if (canEdit && !lastCanEdit)
         {
             Log("editor_ready", "Reproduction complete, the editor can be entered");
-            if (InControl && PauseOnEditorReady)
+            if (InControl && AutoEnterEditor && !stage.MovingToEditor && stage.HUD.StartMoveToEditor())
+            {
+                // In the editor the game world is frozen, so nothing can happen to the cell while Claude is away
+                Log("editor_entered", "Entered the editor automatically, game time is frozen until Claude finishes");
+            }
+            else if (InControl && PauseOnEditorReady)
+            {
                 Pause("auto pause: editor ready");
+            }
         }
 
         lastCanEdit = canEdit;
@@ -280,6 +297,7 @@ public sealed class Autopilot
             return;
 
         unpausedSeconds += delta;
+        SampleReproduction(stage);
         if (CheckpointSeconds > 0 && unpausedSeconds >= CheckpointSeconds)
         {
             Pause($"auto pause: checkpoint after {CheckpointSeconds:0} s");
@@ -287,6 +305,42 @@ public sealed class Autopilot
         }
 
         Steer(stage, player, now);
+    }
+
+    private void SampleReproduction(MicrobeStage stage)
+    {
+        if (unpausedSeconds - lastSampleTime < 2)
+            return;
+
+        lastSampleTime = unpausedSeconds;
+        var progress = StateReader.ReproductionProgress(stage);
+        if (progress == null)
+            return;
+
+        // A drop means a new generation or death: start the estimate over
+        if (reproductionSamples.Count > 0 && progress.Value < reproductionSamples[^1].Progress - 0.05f)
+            reproductionSamples.Clear();
+
+        reproductionSamples.Add((unpausedSeconds, progress.Value));
+        while (reproductionSamples.Count > 2 && unpausedSeconds - reproductionSamples[0].Time > 90)
+            reproductionSamples.RemoveAt(0);
+    }
+
+    /// <summary>
+    ///   Rough estimate of game seconds until reproduction completes, based on the last 90 seconds
+    /// </summary>
+    private double? EditorEtaSeconds()
+    {
+        if (reproductionSamples.Count < 3)
+            return null;
+
+        var first = reproductionSamples[0];
+        var last = reproductionSamples[^1];
+        double rate = (last.Progress - first.Progress) / Math.Max(1, last.Time - first.Time);
+        if (rate <= 0.0001)
+            return null;
+
+        return Math.Round(Math.Max(0, 1 - last.Progress) / rate);
     }
 
     private static bool IsPaused()

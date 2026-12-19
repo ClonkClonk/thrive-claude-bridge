@@ -172,6 +172,7 @@ public class ClaudeBridgeMod : IMod
             pilot.PauseOnThreat = ReadBool(request, "pauseOnThreat") ?? pilot.PauseOnThreat;
             pilot.PauseOnEditorReady = ReadBool(request, "pauseOnEditorReady") ?? pilot.PauseOnEditorReady;
             pilot.PauseOnDeath = ReadBool(request, "pauseOnDeath") ?? pilot.PauseOnDeath;
+            pilot.AutoEnterEditor = ReadBool(request, "autoEnterEditor") ?? pilot.AutoEnterEditor;
             if (double.TryParse(request.QueryString["checkpointSeconds"], NumberStyles.Float,
                     CultureInfo.InvariantCulture, out var seconds))
             {
