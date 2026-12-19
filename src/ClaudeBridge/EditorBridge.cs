@@ -94,6 +94,51 @@ public static class EditorBridge
             };
         }
 
+        // Per compound: how much the organelles could make and use per second in this patch
+        object? metabolism = null;
+        try
+        {
+            var tolerances = new ResolvedMicrobeTolerances
+            {
+                ProcessSpeedModifier = 1, OsmoregulationModifier = 1, HealthModifier = 1,
+                SliderOsmoregulationAdditionalModifier = 1,
+            };
+
+            var maxRates = new Dictionary<Compound, CompoundBalance>();
+            Systems.ProcessSystem.ComputeCompoundBalance(organelles.Organelles, editor.CurrentPatch.Biome, tolerances, 1,
+                CompoundAmountType.Biome, false, null, maxRates);
+
+            var atNeed = new Dictionary<Compound, CompoundBalance>();
+            if (typeof(CellEditorComponent).GetField("energyBalanceInfo", Instance)?.GetValue(cell) is
+                EnergyBalanceInfoFull eb && eb.TotalProduction > 0)
+            {
+                Systems.ProcessSystem.ComputeCompoundBalanceAtEquilibrium(organelles.Organelles, editor.CurrentPatch.Biome,
+                    tolerances, 1, CompoundAmountType.Biome, null, eb, atNeed);
+            }
+
+            metabolism = new
+            {
+                note = "per second; maxRates = every process at full speed, atEquilibrium = only as much ATP as " +
+                    "moving needs",
+                maxRates = maxRates.ToDictionary(c => c.Key.ToString(), c => new
+                {
+                    production = Math.Round(c.Value.Production, 4),
+                    consumption = Math.Round(c.Value.Consumption, 4),
+                    balance = Math.Round(c.Value.Balance, 4),
+                }),
+                atEquilibrium = atNeed.ToDictionary(c => c.Key.ToString(), c => new
+                {
+                    production = Math.Round(c.Value.Production, 4),
+                    consumption = Math.Round(c.Value.Consumption, 4),
+                    balance = Math.Round(c.Value.Balance, 4),
+                }),
+            };
+        }
+        catch (Exception e)
+        {
+            metabolism = new { error = e.Message };
+        }
+
         var membranes = SimulationParameters.Instance.GetAllMembranes()
             .Select(m => new { membrane = m.InternalName, name = m.Name, mpCost = m.EditorCost });
 
@@ -131,6 +176,7 @@ public static class EditorBridge
             hitpoints = Math.Round(cell.CalculateHitpoints(), 1),
             negativeAtpProduction = negativeAtp,
             energy,
+            metabolism,
             patch = editor.CurrentPatch.Name.ToString(),
             organelles = placed,
             availableOrganelles = available,
