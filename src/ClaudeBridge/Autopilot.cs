@@ -117,7 +117,7 @@ public sealed class Autopilot
 
     public object Pause(string reason)
     {
-        if (!IsPaused())
+        if (!pausedByUs)
         {
             PauseManager.Instance.AddPause(PauseLockName);
             pausedByUs = true;

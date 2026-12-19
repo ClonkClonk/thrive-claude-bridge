@@ -158,5 +158,56 @@ def configure_autopilot(
     )
 
 
+@mcp.tool()
+def enter_editor() -> str:
+    """Enter the editor once reproduction is complete (editor_ready event)."""
+    return _control("/editor/enter")
+
+
+@mcp.tool()
+def get_editor_state() -> str:
+    """In the editor: mutation points, membrane, placed organelles with hex positions (axial q, r),
+    unlocked organelles with MP costs, membranes, speed, hitpoints, ATP warning and the auto-evo report."""
+    return _get("/editor/state")
+
+
+@mcp.tool()
+def find_valid_positions(organelle: str, limit: int = 20) -> str:
+    """List valid hex positions and rotations for an organelle (internal name, e.g. "flagellum"),
+    closest to the cell centre first."""
+    return _get("/editor/positions", organelle=organelle, limit=limit)
+
+
+@mcp.tool()
+def place_organelle(organelle: str, q: int, r: int, rotation: int = 0) -> str:
+    """Place an organelle at hex (q, r) with rotation 0-5. Costs MP like a normal placement."""
+    return _control("/editor/place", organelle=organelle, q=q, r=r, rotation=rotation)
+
+
+@mcp.tool()
+def remove_organelle(q: int, r: int) -> str:
+    """Remove the organelle covering hex (q, r)."""
+    return _control("/editor/remove", q=q, r=r)
+
+
+@mcp.tool()
+def set_membrane(membrane: str) -> str:
+    """Change the membrane (internal name from get_editor_state)."""
+    return _control("/editor/membrane", membrane=membrane)
+
+
+@mcp.tool()
+def undo_edit(redo: bool = False) -> str:
+    """Undo the last editor action (or redo with redo=true)."""
+    return _control("/editor/redo" if redo else "/editor/undo")
+
+
+@mcp.tool()
+def finish_editing(allow_negative_atp: bool = False) -> str:
+    """Leave the editor and return to the game. Set allow_negative_atp only after deliberately
+    accepting an ATP deficit."""
+    return _control("/editor/finish", allowNegativeAtp="true" if allow_negative_atp else None)
+
+
 if __name__ == "__main__":
     mcp.run()

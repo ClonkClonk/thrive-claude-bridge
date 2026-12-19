@@ -1,0 +1,314 @@
+namespace ClaudeBridge;
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Arch.Core.Extensions;
+using Godot;
+
+/// <summary>
+///   Lets Claude use the microbe editor like a player: same actions, same MP costs and placement rules.
+///   Some editor methods are private in Thrive, so they are reached by reflection; these names are tied to
+///   Thrive 2.0.0 and are checked when used. Must only be called on the main thread.
+/// </summary>
+public static class EditorBridge
+{
+    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    public static object Enter(Node? scene, Autopilot autopilot)
+    {
+        if (scene is not MicrobeStage stage)
+            return new { ok = false, error = "not in the microbe stage" };
+
+        if (!stage.HasAlivePlayer)
+            return new { ok = false, error = "no living player cell" };
+
+        if (stage.MovingToEditor)
+            return new { ok = true, note = "already moving to the editor" };
+
+        var player = stage.Player;
+        if (!player.Has<Components.OrganelleContainer>() ||
+            !player.Get<Components.OrganelleContainer>().AllOrganellesDivided)
+        {
+            return new { ok = false, error = "reproduction is not complete yet" };
+        }
+
+        // The editor transition needs a running game
+        autopilot.Resume();
+
+        bool started = stage.HUD.StartMoveToEditor();
+        return new { ok = started, note = started ? "entering the editor" : "the game refused editor entry" };
+    }
+
+    public static object GetState(Node? scene)
+    {
+        if (scene is not MicrobeEditor editor)
+            return new { ok = false, error = "not in the microbe editor", scene = scene?.GetType().Name };
+
+        var cell = FindCellEditor(editor);
+        if (cell == null)
+            return new { ok = false, error = "cell editor component not found" };
+
+        var organelles = cell.GetLatestEditedOrganelles();
+        var placed = organelles.Organelles.Select(o => new
+        {
+            organelle = o.Definition.InternalName,
+            name = o.Definition.NameWithoutSpecialCharacters,
+            q = o.Position.Q,
+            r = o.Position.R,
+            rotation = o.Orientation,
+            hexes = o.RotatedHexes.Select(h => new[] { h.Q + o.Position.Q, h.R + o.Position.R }),
+        });
+
+        var game = editor.CurrentGame;
+        var available = SimulationParameters.Instance.GetAllOrganelles()
+            .Where(o => !o.Unimplemented && o.EditorButtonGroup != OrganelleDefinition.OrganelleGroup.Hidden)
+            .Where(o => game.GameWorld.UnlockProgress.IsUnlocked(o, editor.UnlocksDataSource, game, false))
+            .Select(o => new
+            {
+                organelle = o.InternalName,
+                name = o.NameWithoutSpecialCharacters,
+                mpCost = o.MPCost,
+                hexCount = o.HexCount,
+                requiresNucleus = o.RequiresNucleus,
+                unique = o.Unique,
+                processes = o.Processes?.Keys,
+            });
+
+        var membranes = SimulationParameters.Instance.GetAllMembranes()
+            .Select(m => new { membrane = m.InternalName, name = m.Name, mpCost = m.EditorCost });
+
+        string? autoEvo = null;
+        try
+        {
+            autoEvo = editor.PreviousAutoEvoResults?.MakeSummary(true).ToString();
+        }
+        catch (Exception e)
+        {
+            autoEvo = "unavailable: " + e.Message;
+        }
+
+        bool? negativeAtp = null;
+        try
+        {
+            negativeAtp = (bool?)typeof(CellEditorComponent).GetMethod("IsNegativeAtpProduction", Instance)
+                ?.Invoke(cell, null);
+        }
+        catch (Exception)
+        {
+            // Not critical
+        }
+
+        return new
+        {
+            ok = true,
+            editorReady = editor.EditorReady,
+            mutationPoints = Math.Round(editor.MutationPoints, 1),
+            species = editor.EditedBaseSpecies.FormattedName,
+            membrane = cell.Membrane.InternalName,
+            hasNucleus = cell.HasNucleus,
+            hexCount = organelles.HexCount,
+            speed = Math.Round(cell.CalculateSpeed(), 2),
+            hitpoints = Math.Round(cell.CalculateHitpoints(), 1),
+            negativeAtpProduction = negativeAtp,
+            patch = editor.CurrentPatch.Name.ToString(),
+            organelles = placed,
+            availableOrganelles = available,
+            membranes,
+            autoEvoSummary = autoEvo,
+            hint = "Hexes use axial coordinates (q, r). A new organelle must touch an existing one.",
+        };
+    }
+
+    /// <summary>
+    ///   Lists valid spots for an organelle, closest to the cell centre first, so placements can be planned
+    ///   without seeing the screen
+    /// </summary>
+    public static object ValidPositions(Node? scene, string organelleName, int limit)
+    {
+        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        var definition = TryGetOrganelle(organelleName);
+        if (definition == null)
+            return new { ok = false, error = "unknown organelle", organelle = organelleName };
+
+        var isValid = typeof(CellEditorComponent).GetMethod("IsValidPlacement", Instance);
+        if (isValid == null)
+            return new { ok = false, error = "IsValidPlacement not found in this Thrive version" };
+
+        var results = new List<(int Distance, object Info)>();
+        for (int q = -8; q <= 8; ++q)
+        {
+            for (int r = -8; r <= 8; ++r)
+            {
+                for (int rotation = 0; rotation < 6; ++rotation)
+                {
+                    var template = new OrganelleTemplate(definition, new Hex(q, r), rotation);
+                    if (!(bool)isValid.Invoke(cell, [template, true])!)
+                        continue;
+
+                    int distance = (Math.Abs(q) + Math.Abs(r) + Math.Abs(q + r)) / 2;
+                    results.Add((distance, new { q, r, rotation, distanceFromCentre = distance }));
+
+                    // Single hex organelles look the same in every rotation
+                    if (definition.HexCount == 1)
+                        break;
+                }
+            }
+        }
+
+        return new
+        {
+            ok = true,
+            organelle = definition.InternalName,
+            positions = results.OrderBy(r => r.Distance).Take(Math.Clamp(limit, 1, 60)).Select(r => r.Info),
+            totalValid = results.Count,
+        };
+    }
+
+    public static object Place(Node? scene, string organelleName, int q, int r, int rotation)
+    {
+        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        var definition = TryGetOrganelle(organelleName);
+        if (definition == null)
+            return new { ok = false, error = "unknown organelle", organelle = organelleName };
+
+        double before = editor.MutationPoints;
+        var template = new OrganelleTemplate(definition, new Hex(q, r), ((rotation % 6) + 6) % 6);
+
+        var create = typeof(CellEditorComponent).GetMethod("CreatePlaceActionIfPossible", Instance);
+        if (create == null)
+            return new { ok = false, error = "CreatePlaceActionIfPossible not found in this Thrive version" };
+
+        var action = create.Invoke(cell, [template]);
+        if (action == null)
+        {
+            return new
+            {
+                ok = false,
+                error = "placement not allowed here (must touch the cell, not overlap, nucleus/unique/membrane rules)",
+            };
+        }
+
+        bool done = EnqueueOnComponent(cell, action);
+        return new
+        {
+            ok = done && editor.MutationPoints < before,
+            mutationPointsBefore = Math.Round(before, 1),
+            mutationPoints = Math.Round(editor.MutationPoints, 1),
+            note = done ? null : "the editor rejected the action (probably not enough MP)",
+        };
+    }
+
+    public static object Remove(Node? scene, int q, int r)
+    {
+        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        double before = editor.MutationPoints;
+        int countBefore = cell.GetLatestEditedOrganelles().Organelles.Count;
+        cell.RemoveHex(new Hex(q, r));
+        int countAfter = cell.GetLatestEditedOrganelles().Organelles.Count;
+
+        return new
+        {
+            ok = countAfter < countBefore,
+            mutationPointsBefore = Math.Round(before, 1),
+            mutationPoints = Math.Round(editor.MutationPoints, 1),
+        };
+    }
+
+    public static object SetMembrane(Node? scene, string membraneName)
+    {
+        if (scene is not MicrobeEditor editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        if (!SimulationParameters.Instance.GetAllMembranes().Any(m => m.InternalName == membraneName))
+            return new { ok = false, error = "unknown membrane", membrane = membraneName };
+
+        double before = editor.MutationPoints;
+        cell.OnMembraneSelected(membraneName);
+        return new
+        {
+            ok = cell.Membrane.InternalName == membraneName,
+            membrane = cell.Membrane.InternalName,
+            mutationPointsBefore = Math.Round(before, 1),
+            mutationPoints = Math.Round(editor.MutationPoints, 1),
+        };
+    }
+
+    public static object Undo(Node? scene, bool redo)
+    {
+        if (scene is not MicrobeEditor editor)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        if (redo)
+            editor.Redo();
+        else
+            editor.Undo();
+
+        return new { ok = true, mutationPoints = Math.Round(editor.MutationPoints, 1) };
+    }
+
+    public static object Finish(Node? scene, bool allowNegativeAtp)
+    {
+        if (scene is not MicrobeEditor editor)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        var overrides = new List<EditorUserOverride>();
+        if (allowNegativeAtp)
+            overrides.Add(EditorUserOverride.NotProducingEnoughATP);
+
+        bool finished = editor.OnFinishEditing(overrides);
+        return new
+        {
+            ok = finished,
+            note = finished ?
+                "leaving the editor" :
+                "the editor refused; possible reasons: negative ATP (use allowNegativeAtp after checking), " +
+                "pending endosymbiosis, or an active tutorial step",
+        };
+    }
+
+    private static OrganelleDefinition? TryGetOrganelle(string name)
+    {
+        return SimulationParameters.Instance.GetAllOrganelles()
+            .FirstOrDefault(o => string.Equals(o.InternalName, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static CellEditorComponent? FindCellEditor(Node root)
+    {
+        // The microbe editor has exactly one cell editor tab
+        foreach (var child in root.GetChildren())
+        {
+            if (child is CellEditorComponent cell)
+                return cell;
+
+            var found = FindCellEditor(child);
+            if (found != null)
+                return found;
+        }
+
+        return null;
+    }
+
+    private static bool EnqueueOnComponent(CellEditorComponent cell, object action)
+    {
+        // HexEditorComponentBase.EnqueueAction(TCombinedAction) is protected; it checks MP and applies the action
+        for (var type = cell.GetType(); type != null; type = type.BaseType)
+        {
+            var method = type.GetMethods(Instance | BindingFlags.DeclaredOnly).FirstOrDefault(m =>
+                m.Name == "EnqueueAction" && m.GetParameters().Length == 1 &&
+                m.GetParameters()[0].ParameterType.IsInstanceOfType(action));
+
+            if (method != null)
+                return (bool)method.Invoke(cell, [action])!;
+        }
+
+        throw new MissingMethodException("EnqueueAction not found on the cell editor");
+    }
+}

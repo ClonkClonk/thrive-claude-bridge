@@ -11,7 +11,7 @@ using Godot;
 public class ClaudeBridgeMod : IMod
 {
     public const int Port = 47811;
-    public const int Stage = 3;
+    public const int Stage = 4;
 
     private IModInterface? modInterface;
     private MainThreadDispatcher? dispatcher;
@@ -133,6 +133,22 @@ public class ClaudeBridgeMod : IMod
             ReadCompounds(request.QueryString["compounds"]), ReadTarget(request)));
         Controlled(bridge, "/action", request =>
             autopilot!.DoAction(modInterface!.CurrentScene, request.QueryString["name"] ?? string.Empty));
+        bridge.OnMainThread("/editor/state", _ => EditorBridge.GetState(modInterface!.CurrentScene));
+        bridge.OnMainThread("/editor/positions", request => EditorBridge.ValidPositions(modInterface!.CurrentScene,
+            request.QueryString["organelle"] ?? string.Empty, ReadInt(request, "limit") ?? 20));
+        Controlled(bridge, "/editor/enter", _ => EditorBridge.Enter(modInterface!.CurrentScene, autopilot!));
+        Controlled(bridge, "/editor/place", request => EditorBridge.Place(modInterface!.CurrentScene,
+            request.QueryString["organelle"] ?? string.Empty, ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0,
+            ReadInt(request, "rotation") ?? 0));
+        Controlled(bridge, "/editor/remove", request => EditorBridge.Remove(modInterface!.CurrentScene,
+            ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0));
+        Controlled(bridge, "/editor/membrane", request => EditorBridge.SetMembrane(modInterface!.CurrentScene,
+            request.QueryString["membrane"] ?? string.Empty));
+        Controlled(bridge, "/editor/undo", _ => EditorBridge.Undo(modInterface!.CurrentScene, false));
+        Controlled(bridge, "/editor/redo", _ => EditorBridge.Undo(modInterface!.CurrentScene, true));
+        Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
+            ReadBool(request, "allowNegativeAtp") == true));
+
         Controlled(bridge, "/settings", request =>
         {
             var pilot = autopilot!;
@@ -193,6 +209,14 @@ public class ClaudeBridgeMod : IMod
         }
 
         return result;
+    }
+
+    private static int? ReadInt(System.Net.HttpListenerRequest request, string name)
+    {
+        return int.TryParse(request.QueryString[name], NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out var value) ?
+            value :
+            null;
     }
 
     private static bool? ReadBool(System.Net.HttpListenerRequest request, string name)

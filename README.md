@@ -2,7 +2,7 @@
 
 Mod-Schnittstelle, mit der Claude Thrive spielt. Gebaut gegen Thrive 2.0.0.0 (Steam, .NET 10, Commit 4595d2a).
 
-## Stand: Etappe 3 (Steuern und Autopilot)
+## Stand: Etappe 4 (Editor)
 Der Mod zeigt oben links "ClaudeBridge aktiv (localhost:47811, Etappe 2)" und bietet diese Endpunkte (nur lesend):
 
 | Endpunkt | Inhalt |
@@ -22,6 +22,19 @@ Steuernde Endpunkte brauchen den Zugangsschlüssel aus `mods/ClaudeBridge/bridge
 | `/goal?mode=gather&compounds=Ammonia,Phosphates` | Ziel für den Autopiloten: idle, gather, hunt, wander, move_to (x, z) |
 | `/action?name=toxin` | Fähigkeit wie per Taste: toggle_engulf, toxin, siderophore, toggle_mucocyst, eject_engulfed, toggle_binding, unbind_all |
 | `/settings?pauseOnThreat=true&checkpointSeconds=60` | Wann automatisch pausiert wird |
+
+Editor (Mikroben):
+
+| Endpunkt | Wirkung |
+| --- | --- |
+| `/editor/enter` | Editor betreten, sobald die Fortpflanzung fertig ist |
+| `/editor/state` | MP, Membran, Organellen (Hex q, r), freigeschaltete Teile, Auto-Evo-Bericht |
+| `/editor/positions?organelle=flagellum` | Gültige Plätze für ein Organell |
+| `/editor/place?organelle=…&q=…&r=…&rotation=…` | Organell setzen |
+| `/editor/remove?q=…&r=…` | Organell entfernen |
+| `/editor/membrane?membrane=…` | Membran wechseln |
+| `/editor/undo`, `/editor/redo` | Rückgängig, wiederholen |
+| `/editor/finish` | Editor verlassen (`allowNegativeAtp=true` nur bewusst) |
 
 Der Autopilot flieht immer vor Zellen, die groß genug sind, um mich zu fressen. Der MCP-Server in `mcp/` macht daraus Werkzeuge für Claude.
 
