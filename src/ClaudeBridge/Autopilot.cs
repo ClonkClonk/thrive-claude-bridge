@@ -45,6 +45,7 @@ public sealed class Autopilot
     private bool pausedByUs;
     private bool resting;
     private bool weBinding;
+    private bool waitingToEnterEditor;
     private int lastColonySize = 1;
     private double lastSampleTime = double.MinValue;
     private readonly List<(double Time, float Progress)> reproductionSamples = new();
@@ -284,6 +285,29 @@ public sealed class Autopilot
         if (canEdit && !lastCanEdit)
         {
             Log("editor_ready", "Reproduction complete, the editor can be entered");
+            waitingToEnterEditor = true;
+        }
+
+        // The cell keeps its compounds and health through the editor, so enter only once it is not starving
+        if (canEdit && waitingToEnterEditor && !IsPaused())
+        {
+            var vitals = player.Get<CompoundStorage>().Compounds;
+            float atpFill = vitals.GetCompoundAmount(Compound.ATP) /
+                Math.Max(0.01f, vitals.GetCapacityForCompound(Compound.ATP));
+            bool healthy = !player.Has<Health>() ||
+                player.Get<Health>().CurrentHealth >= player.Get<Health>().MaxHealth * 0.5f;
+
+            if (InControl && AutoEnterEditor && (atpFill < 0.6f || !healthy))
+            {
+                // Rest until ATP and health recover
+                ref var restControl = ref player.Get<MicrobeControl>();
+                restControl.MovementDirection = Vector3.Zero;
+                CurrentActivity = "refuelling before the editor";
+                lastCanEdit = canEdit;
+                return;
+            }
+
+            waitingToEnterEditor = false;
             if (InControl && AutoEnterEditor && !stage.MovingToEditor && stage.HUD.StartMoveToEditor())
             {
                 // In the editor the game world is frozen, so nothing can happen to the cell while Claude is away
