@@ -234,6 +234,49 @@ public static class EditorBridge
         };
     }
 
+    /// <summary>
+    ///   The editor's own auto-evo prediction for the current (unsaved) design: what the game would show in the
+    ///   report tab (predicted global population, best and worst patch, energy sources per patch). The game
+    ///   recomputes it a few seconds after each change.
+    /// </summary>
+    public static object Prediction(Node? scene)
+    {
+        if (scene is not EditorBase<EditorAction, MicrobeStage> editor || FindCellEditor(editor) is not { } cell)
+            return new { ok = false, error = "not in the microbe editor" };
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        var panel = typeof(CellEditorComponent).GetField("autoEvoPredictionPanel", flags)?.GetValue(cell);
+        if (panel == null)
+            return new { ok = false, error = "prediction panel not found" };
+
+        object? Field(string name) => panel.GetType().GetField(name, flags)?.GetValue(panel);
+
+        string? total = null;
+        if (Field("totalEnergyLabel") is Node label)
+        {
+            foreach (var property in new[] { "Description", "Text", "Value" })
+            {
+                var value = label.GetType().GetProperty(property, flags)?.GetValue(label);
+                if (value != null)
+                    total = (total == null ? string.Empty : total + " | ") + property + ": " + value;
+            }
+        }
+
+        return new
+        {
+            ok = true,
+            successful = Field("autoEvoPredictionRunSuccessful"),
+            total,
+            bestPatch = Field("bestPatchName"),
+            bestPatchPopulation = Field("bestPatchPopulation"),
+            bestPatchEnergy = Field("bestPatchEnergyGathered"),
+            worstPatch = Field("worstPatchName"),
+            worstPatchPopulation = Field("worstPatchPopulation"),
+            details = Field("predictionDetailsText")?.ToString(),
+            note = "the game recomputes this about 5 s after a change; read it again if it still shows the old design",
+        };
+    }
+
     /// <summary>Sets the species name that the editor applies when it is left ("Genus epithet")</summary>
     public static object Rename(Node? scene, string name)
     {

@@ -134,6 +134,7 @@ public class ClaudeBridgeMod : IMod
         Controlled(bridge, "/action", request =>
             autopilot!.DoAction(modInterface!.CurrentScene, request.QueryString["name"] ?? string.Empty));
         bridge.OnMainThread("/editor/state", _ => EditorBridge.GetState(modInterface!.CurrentScene));
+        bridge.OnMainThread("/editor/prediction", _ => EditorBridge.Prediction(modInterface!.CurrentScene));
         bridge.OnMainThread("/editor/positions", request => EditorBridge.ValidPositions(modInterface!.CurrentScene,
             request.QueryString["organelle"] ?? string.Empty, ReadInt(request, "limit") ?? 20));
         Controlled(bridge, "/editor/enter", _ => EditorBridge.Enter(modInterface!.CurrentScene, autopilot!));
