@@ -303,7 +303,7 @@ public sealed class Autopilot
                 Math.Max(0.01f, vitals.GetCapacityForCompound(Compound.Glucose));
             bool fuelled = glucoseFillNow >= 0.4f;
 
-            if (InControl && AutoEnterEditor && (atpFill < 0.6f || !healthy) && glucoseFillNow >= 0.1f)
+            if (InControl && AutoEnterEditor && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
             {
                 // Rest until ATP and health recover (only works while there is glucose to burn)
                 ref var restControl = ref player.Get<MicrobeControl>();
@@ -313,7 +313,7 @@ public sealed class Autopilot
                 return;
             }
 
-            if (InControl && AutoEnterEditor && (!fuelled || atpFill < 0.6f || !healthy))
+            if (InControl && AutoEnterEditor && healthy && (!fuelled || atpFill < 0.6f))
             {
                 // Out of fuel: keep gathering (normal behaviour below) before entering the editor, otherwise the
                 // new generation starts starving
@@ -541,6 +541,10 @@ public sealed class Autopilot
             float fill = capacity > 0 ? storage.GetCompoundAmount(compound) / capacity : 0;
             weights[compound] = Math.Max(0.05f, 1 - fill);
         }
+
+        // Without chemosynthesizing proteins or a chemoplast hydrogen sulfide is poison: never seek it out
+        if (!HasHydrogenSulfideProtection(player))
+            weights.Remove(Compound.Hydrogensulfide);
 
         // Starving: energy sources first
         float glucoseCapacity = storage.GetCapacityForCompound(Compound.Glucose);
@@ -869,6 +873,16 @@ public sealed class Autopilot
             });
 
         return closest;
+    }
+
+    private static bool HasHydrogenSulfideProtection(Entity player)
+    {
+        if (!player.Has<OrganelleContainer>())
+            return false;
+
+        var organelles = player.Get<OrganelleContainer>().Organelles;
+        return organelles != null && organelles.Any(o =>
+            o.Definition.InternalName is "chemoSynthesizingProteins" or "chemoplast");
     }
 
     private static string NearestOtherCell(MicrobeStage stage, Entity player, Vector3 here)
