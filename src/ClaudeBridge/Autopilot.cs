@@ -433,7 +433,8 @@ public sealed class Autopilot
                     $"glucose {bag.GetCompoundAmount(Compound.Glucose):0.##}, " +
                     $"H2S {bag.GetCompoundAmount(Compound.Hydrogensulfide):0.##}, " +
                     $"heat {bag.GetCompoundAmount(Compound.Temperature):0.##}, " +
-                    $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)})");
+                    $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)}, " +
+                    $"sources: {DamageSources(player)})");
                 healthAtLastCheck = health;
             }
             else if (health > healthAtLastCheck)
@@ -873,6 +874,16 @@ public sealed class Autopilot
             });
 
         return closest;
+    }
+
+    private static string DamageSources(Entity player)
+    {
+        var recent = player.Get<Health>().RecentDamageReceived;
+        if (recent == null || recent.Count < 1)
+            return "unknown";
+
+        return string.Join(", ", recent.GroupBy(d => d.DamageSource)
+            .Select(g => $"{g.Key} {g.Sum(d => d.Amount):0.#}"));
     }
 
     private static bool HasHydrogenSulfideProtection(Entity player)
