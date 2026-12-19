@@ -450,7 +450,8 @@ public sealed class Autopilot
         }
 
         // Swimming costs ATP. When it runs low, stop and let production catch up instead of starving.
-        if (!resting && atp < atpCapacity * RestBelowAtp)
+        float restBelow = IsPhototroph(player) ? 0.45f : RestBelowAtp;
+        if (!resting && atp < atpCapacity * restBelow)
         {
             resting = true;
             ++RestCount;
@@ -522,7 +523,9 @@ public sealed class Autopilot
         // Resting only helps when there is fuel to turn into ATP. Without glucose the cell must find food instead.
         float glucoseFill = bag.GetCompoundAmount(Compound.Glucose) /
             Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Glucose));
-        if (resting && glucoseFill < 0.1f && Mode != "idle")
+        // Phototrophs make their own glucose: resting still pays off for them without stored fuel
+        bool phototroph = IsPhototroph(player);
+        if (resting && glucoseFill < 0.1f && Mode != "idle" && !phototroph)
             resting = false;
 
         if (resting && Mode != "idle")
@@ -753,6 +756,14 @@ public sealed class Autopilot
             return;
         }
 
+        // A phototroph with nothing worth chasing saves energy by drifting in the light
+        if (IsPhototroph(player))
+        {
+            control.MovementDirection = Vector3.Zero;
+            CurrentActivity = "basking (nothing wanted nearby)";
+            return;
+        }
+
         Wander(ref control, here, now);
         CurrentActivity = "searching (nothing wanted nearby)";
     }
@@ -935,6 +946,16 @@ public sealed class Autopilot
 
         return string.Join(", ", recent.GroupBy(d => d.DamageSource)
             .Select(g => $"{g.Key} {g.Sum(d => d.Amount):0.#}"));
+    }
+
+    private static bool IsPhototroph(Entity player)
+    {
+        if (!player.Has<OrganelleContainer>())
+            return false;
+
+        var organelles = player.Get<OrganelleContainer>().Organelles;
+        return organelles != null && organelles.Count(o =>
+            o.Definition.InternalName is "chromatophore" or "chloroplast") >= 3;
     }
 
     private static bool HasHydrogenSulfideProtection(Entity player)
