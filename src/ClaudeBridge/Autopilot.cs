@@ -528,12 +528,16 @@ public sealed class Autopilot
 
         // Starving: energy sources first
         float glucoseCapacity = storage.GetCapacityForCompound(Compound.Glucose);
-        if (glucoseCapacity > 0 && storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.3f)
+        bool starving = glucoseCapacity > 0 &&
+            storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.3f;
+        if (starving)
         {
-            foreach (var energy in new[] { Compound.Glucose, Compound.Hydrogensulfide })
+            // Raw materials the cell turns into glucose itself count as energy too
+            float factor = storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.1f ? 10 : 4;
+            foreach (var energy in new[] { Compound.Glucose, Compound.Hydrogensulfide, Compound.Temperature })
             {
                 if (weights.ContainsKey(energy))
-                    weights[energy] *= 4;
+                    weights[energy] *= factor;
             }
         }
 
@@ -545,7 +549,7 @@ public sealed class Autopilot
         {
             float angle = i * Mathf.Tau / 16;
             var direction = new Vector3(Mathf.Sin(angle), 0, -Mathf.Cos(angle));
-            foreach (var distance in new[] { 8.0f, 20.0f, 40.0f })
+            foreach (var distance in starving ? new[] { 8.0f, 20.0f, 40.0f, 70.0f } : new[] { 8.0f, 20.0f, 40.0f })
             {
                 cloudSample.Clear();
                 var point = here + direction * distance;
