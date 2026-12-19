@@ -22,6 +22,8 @@ public sealed class Autopilot
     private const float ThreatDistance = 45;
     private const float ChunkEngulfDistance = 12;
     private const int MaxEvents = 60;
+    private const float RestBelowAtp = 0.2f;
+    private const float ResumeAboveAtp = 0.75f;
 
     private static readonly Vector3 Forward = new(0, 0, -1);
 
@@ -40,6 +42,9 @@ public sealed class Autopilot
     private bool lastCanEdit;
     private bool lastThreat;
     private bool pausedByUs;
+    private bool resting;
+    private float lastHealth;
+    private float lastAtp;
 
     public bool InControl { get; private set; }
 
@@ -57,6 +62,11 @@ public sealed class Autopilot
     ///   How often engulf mode was switched on for a digestible chunk (for the journal)
     /// </summary>
     public int ChunksTargeted { get; private set; }
+
+    /// <summary>
+    ///   How often the cell had to stop swimming because ATP ran low
+    /// </summary>
+    public int RestCount { get; private set; }
 
     public bool PauseOnEditorReady { get; set; } = true;
 
@@ -77,6 +87,8 @@ public sealed class Autopilot
             activity = CurrentActivity,
             wantedCompounds = WantedCompounds.Select(c => c.ToString()),
             chunksTargeted = ChunksTargeted,
+            restCount = RestCount,
+            resting,
             moveTarget = Mode == "move_to" ? new { x = MoveTarget.X, z = MoveTarget.Z } : null,
             settings = new
             {
@@ -237,7 +249,8 @@ public sealed class Autopilot
         bool alive = stage.HasAlivePlayer;
         if (!alive && lastAlive)
         {
-            Log("death", "My cell died");
+            Log("death", $"My cell died (last seen: health {lastHealth:0.#}, ATP {lastAtp:0.##}, " +
+                $"activity {CurrentActivity ?? "none"})");
             if (InControl && PauseOnDeath)
                 Pause("auto pause: cell died");
         }
@@ -302,6 +315,25 @@ public sealed class Autopilot
         ref var control = ref player.Get<MicrobeControl>();
         var here = position.Position;
 
+        // Remember vitals so a death can be explained afterwards
+        var bag = player.Get<CompoundStorage>().Compounds;
+        float atp = bag.GetCompoundAmount(Compound.ATP);
+        float atpCapacity = Math.Max(0.01f, bag.GetCapacityForCompound(Compound.ATP));
+        lastAtp = atp;
+        if (player.Has<Health>())
+            lastHealth = player.Get<Health>().CurrentHealth;
+
+        // Swimming costs ATP. When it runs low, stop and let production catch up instead of starving.
+        if (!resting && atp < atpCapacity * RestBelowAtp)
+        {
+            resting = true;
+            ++RestCount;
+        }
+        else if (resting && atp > atpCapacity * ResumeAboveAtp)
+        {
+            resting = false;
+        }
+
         // Safety first: flee from anything that could engulf me, whatever the goal
         var threat = FindThreat(stage, player, here);
         bool threatNow = threat != null;
@@ -325,6 +357,14 @@ public sealed class Autopilot
             SwimTowards(ref control, here, here + away.Normalized() * 30);
             StopEngulfIfOurs(stage);
             CurrentActivity = "fleeing";
+            return;
+        }
+
+        if (resting && Mode != "idle")
+        {
+            control.MovementDirection = Vector3.Zero;
+            StopEngulfIfOurs(stage);
+            CurrentActivity = "resting to recover ATP";
             return;
         }
 

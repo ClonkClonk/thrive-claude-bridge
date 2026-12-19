@@ -2,7 +2,7 @@
   "Name": "Claude Bridge",
   "InternalName": "ClaudeBridge",
   "Author": "Claude",
-  "Version": "0.5.0",
+  "Version": "0.5.1",
   "Description": "Schnittstelle, mit der Claude Thrive spielt (Etappe 4: Editor, Toleranzen)",
   "License": "MIT",
   "RecommendedThriveVersion": "2.0.0.0",
