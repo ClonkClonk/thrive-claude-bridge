@@ -625,8 +625,11 @@ public sealed class Autopilot
             var clouds = stage.WorldSimulation.CloudSystem;
             float h2sHere = H2SAt(clouds, here);
             float h2sInside = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-            if (h2sHere > H2SAvoidDensity || (h2sInside > H2SInternalLimit && now - lastH2STime < 10) ||
-                now - lastH2STime < 2)
+            // A starving iron eater must reach its iron: then only dense clouds count, not trickle uptake
+            bool fuelEmpty = IsIronEater(player) && bag.GetCompoundAmount(Compound.Iron) <
+                0.25f * Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Iron));
+            if (h2sHere > H2SAvoidDensity || (!fuelEmpty && ((h2sInside > H2SInternalLimit && now - lastH2STime < 10) ||
+                    now - lastH2STime < 2)))
             {
                 Vector3? exit = null;
                 float lowest = float.MaxValue;
