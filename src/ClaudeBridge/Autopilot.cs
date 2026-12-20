@@ -22,6 +22,7 @@ public sealed class Autopilot
     private const float ThreatDistance = 45;
     private const float ChunkEngulfDistance = 14;
     private const float HazardScanDistance = 60;
+    private const float RadiationMargin = 8;
     private const float HazardFleeDistance = 16;
     private const float HazardCloudClearance = 12;
     private const float H2SAvoidDensity = 50;
@@ -40,11 +41,13 @@ public sealed class Autopilot
     private readonly Random random = new();
     private readonly Dictionary<Compound, float> cloudSample = new();
     private readonly List<Vector3> hazards = new();
+    private readonly List<(Vector3 Position, float Radius)> radiationSources = new();
     private bool inH2S;
     private bool lastRevertOffered;
     private double lastH2STime = -100;
     private float maxH2SSinceCheck;
     private float lastH2SAmount;
+    private bool inRadiation;
     private double editorReadySince = -1;
 
     private PlayerMicrobeInput? disabledInput;
@@ -550,6 +553,51 @@ public sealed class Autopilot
                     hazards.Add(hazardPosition.Position);
             });
 
+        // Radioactive chunks irradiate everything within their radius; without melanosomes that kills quickly
+        radiationSources.Clear();
+        bool radiationProtected = player.Has<OrganelleContainer>() &&
+            player.Get<OrganelleContainer>().RadiationProtection > 0;
+        if (!radiationProtected)
+        {
+            stage.WorldSimulation.EntitySystem.Query(
+                new QueryDescription().WithAll<WorldPosition, RadiationSource>(),
+                (Entity entity, ref WorldPosition sourcePosition, ref RadiationSource source) =>
+                {
+                    if (source.Radius <= 0)
+                        return;
+
+                    if ((sourcePosition.Position - here).Length() < source.Radius + HazardScanDistance)
+                        radiationSources.Add((sourcePosition.Position, source.Radius));
+                });
+        }
+
+        if (Mode != "idle" && radiationSources.Count > 0)
+        {
+            var push = Vector3.Zero;
+            foreach (var (sourcePosition, radius) in radiationSources)
+            {
+                var away = here - sourcePosition;
+                away.Y = 0;
+                float distance = away.Length();
+                if (distance < radius + RadiationMargin && distance > 0.01f)
+                    push += away.Normalized() * (radius + RadiationMargin - distance);
+            }
+
+            if (push.LengthSquared() > 0)
+            {
+                if (!inRadiation)
+                    Log("radiation", "Leaving the radius of a radioactive chunk");
+
+                inRadiation = true;
+                SwimTowards(ref control, here, here + push.Normalized() * 30);
+                StopEngulfIfOurs(stage);
+                CurrentActivity = "leaving radiation";
+                return;
+            }
+        }
+
+        inRadiation = false;
+
         if (Mode != "idle" && hazards.Count > 0)
         {
             var push = Vector3.Zero;
@@ -779,6 +827,9 @@ public sealed class Autopilot
                     ref CompoundStorage chunkStorage) =>
                 {
                     float distance = (chunkPosition.Position - here).Length();
+                    if (NearHazard(chunkPosition.Position))
+                        return;
+
                     if (distance > (ironEater ? IronChunkRange : 70) ||
                         engulfable.PhagocytosisStep != PhagocytosisPhase.None)
                         return;
@@ -1117,6 +1168,12 @@ public sealed class Autopilot
         foreach (var hazard in hazards)
         {
             if ((hazard - point).Length() < HazardCloudClearance)
+                return true;
+        }
+
+        foreach (var (sourcePosition, radius) in radiationSources)
+        {
+            if ((sourcePosition - point).Length() < radius + RadiationMargin)
                 return true;
         }
 
