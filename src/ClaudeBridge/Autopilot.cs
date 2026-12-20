@@ -438,7 +438,9 @@ public sealed class Autopilot
                     $"H2S {bag.GetCompoundAmount(Compound.Hydrogensulfide):0.##}, " +
                     $"heat {bag.GetCompoundAmount(Compound.Temperature):0.##}, " +
                     $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)}, " +
-                    $"sources: {DamageSources(player)}, touch hazards nearby: {hazards.Count})");
+                    $"sources: {DamageSources(player)}, touch hazards nearby: {hazards.Count}, " +
+                    $"radiation {bag.GetCompoundAmount(Compound.Radiation):0.##}, " +
+                    $"maxHealth {player.Get<Health>().MaxHealth:0.#}, other compounds: {OtherCompounds(bag)})");
                 healthAtLastCheck = health;
             }
             else if (health > healthAtLastCheck)
@@ -936,6 +938,20 @@ public sealed class Autopilot
         }
 
         return false;
+    }
+
+    private static string OtherCompounds(CompoundBag bag)
+    {
+        try
+        {
+            return string.Join(", ", bag.Compounds
+                .Where(c => c.Value > 0.01f && c.Key != Compound.ATP && c.Key != Compound.Glucose)
+                .Select(c => $"{c.Key} {c.Value:0.##}"));
+        }
+        catch (Exception e)
+        {
+            return "n/a: " + e.GetType().Name;
+        }
     }
 
     private static string DamageSources(Entity player)
