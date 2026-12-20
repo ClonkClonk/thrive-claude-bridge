@@ -924,12 +924,14 @@ public sealed class Autopilot
         // Iron eaters break pieces off big iron chunks with siderophores when iron runs low and no small piece is
         // in reach. The small chunks that split off are then engulfed by the code above.
         // Siderophores are an experimental feature in Thrive 2.0: only use them when this game allows them
-        if (ironEater && stage.WorldSettings.ExperimentalFeatures && player.Has<OrganelleContainer>() &&
+        // Big iron chunks also vent iron into the water around them, so iron eaters stay close to one
+        bool siderophoresAllowed = stage.WorldSettings.ExperimentalFeatures;
+        if (ironEater && player.Has<OrganelleContainer>() &&
             player.Get<OrganelleContainer>().IronBreakdownEfficiency >= 1)
         {
             float ironFill = storage.GetCompoundAmount(Compound.Iron) /
                 Math.Max(0.01f, storage.GetCapacityForCompound(Compound.Iron));
-            if (ironFill < 0.6f)
+            if (ironFill < 0.9f)
             {
                 var bigIron = NearestBigIronChunk(stage, here, IronChunkRange);
                 if (bigIron != null)
@@ -945,10 +947,12 @@ public sealed class Autopilot
                         control.MovementDirection = Vector3.Zero;
                         control.LookAtPoint = bigIron.Value;
                         ref var organelleContainer = ref player.Get<OrganelleContainer>();
-                        if (control.EmitSiderophore(ref organelleContainer, player))
+                        if (siderophoresAllowed && control.EmitSiderophore(ref organelleContainer, player))
                             ++SiderophoresFired;
 
-                        CurrentActivity = "firing siderophores at a big iron chunk";
+                        CurrentActivity = siderophoresAllowed ?
+                            "firing siderophores at a big iron chunk" :
+                            "resting at a big iron chunk";
                     }
 
                     return;
@@ -1227,7 +1231,7 @@ public sealed class Autopilot
             o.Definition.InternalName is "rusticyanin" or "ferroplast");
     }
 
-    private static Vector3? NearestBigIronChunk(MicrobeStage stage, Vector3 here, float range)
+    private Vector3? NearestBigIronChunk(MicrobeStage stage, Vector3 here, float range)
     {
         Vector3? best = null;
         float bestDistance = range;
@@ -1235,7 +1239,7 @@ public sealed class Autopilot
             new QueryDescription().WithAll<WorldPosition, SiderophoreTarget, CompoundStorage>(),
             (Entity entity, ref WorldPosition position, ref CompoundStorage chunkStorage) =>
             {
-                if (chunkStorage.Compounds.GetCompoundAmount(Compound.Iron) < 50)
+                if (chunkStorage.Compounds.GetCompoundAmount(Compound.Iron) < 50 || NearHazard(position.Position))
                     return;
 
                 float distance = (position.Position - here).Length();
