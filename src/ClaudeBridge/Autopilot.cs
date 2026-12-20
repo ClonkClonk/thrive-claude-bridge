@@ -854,7 +854,8 @@ public sealed class Autopilot
 
         // Iron eaters break pieces off big iron chunks with siderophores when iron runs low and no small piece is
         // in reach. The small chunks that split off are then engulfed by the code above.
-        if (ironEater && player.Has<OrganelleContainer>() &&
+        // Siderophores are an experimental feature in Thrive 2.0: only use them when this game allows them
+        if (ironEater && stage.WorldSettings.ExperimentalFeatures && player.Has<OrganelleContainer>() &&
             player.Get<OrganelleContainer>().IronBreakdownEfficiency >= 1)
         {
             float ironFill = storage.GetCompoundAmount(Compound.Iron) /
