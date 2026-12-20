@@ -44,6 +44,7 @@ public sealed class Autopilot
     private bool lastRevertOffered;
     private double lastH2STime = -100;
     private float maxH2SSinceCheck;
+    private float lastH2SAmount;
 
     private PlayerMicrobeInput? disabledInput;
     private bool weEngulfing;
@@ -454,8 +455,11 @@ public sealed class Autopilot
         float atpCapacity = Math.Max(0.01f, bag.GetCapacityForCompound(Compound.ATP));
         lastAtp = atp;
         float h2sNow = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-        if (h2sNow > 0.01f)
+        // Only fresh uptake counts: a small leftover amount that the cell cannot use stays forever and must not
+        // keep the autopilot fleeing (it starved cells in 1.3.0-1.4.1)
+        if (h2sNow > lastH2SAmount + 0.002f)
             lastH2STime = now;
+        lastH2SAmount = h2sNow;
         maxH2SSinceCheck = Math.Max(maxH2SSinceCheck, h2sNow);
         if (player.Has<Health>())
         {
