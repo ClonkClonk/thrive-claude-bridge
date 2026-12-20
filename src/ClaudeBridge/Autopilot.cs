@@ -915,10 +915,17 @@ public sealed class Autopilot
                 if (entity.Has<MicrobeColonyMember>() && !entity.Has<MicrobeColony>())
                     return;
 
-                if (HexCount(entity) < myHexes * Constants.ENGULF_SIZE_RATIO_REQ)
-                    return;
-
                 float distance = (otherPosition.Position - here).Length();
+
+                // Big enough to engulf me, or armed with a pilus and close / in engulf mode (whirlpool cilia pull
+                // cells onto the pilus, which deals steady damage without ever engulfing)
+                bool canEngulf = HexCount(entity) >= myHexes * Constants.ENGULF_SIZE_RATIO_REQ;
+                if (!canEngulf && !(HasPilus(member) &&
+                        (distance < ThreatDistance * 0.6f || InEngulfMode(entity))))
+                {
+                    return;
+                }
+
                 if (distance < closestDistance)
                 {
                     closestDistance = distance;
@@ -927,6 +934,24 @@ public sealed class Autopilot
             });
 
         return closest;
+    }
+
+    private static bool HasPilus(SpeciesMember member)
+    {
+        try
+        {
+            return member.Species is MicrobeSpecies microbe &&
+                microbe.Organelles.Any(o => o.Definition.HasPilusComponent);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool InEngulfMode(Entity entity)
+    {
+        return entity.Has<MicrobeControl>() && entity.Get<MicrobeControl>().State == MicrobeState.Engulf;
     }
 
     private bool NearHazard(Vector3 point)
