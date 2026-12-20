@@ -24,7 +24,7 @@ public sealed class Autopilot
     private const float HazardScanDistance = 60;
     private const float HazardFleeDistance = 16;
     private const float HazardCloudClearance = 12;
-    private const float H2SAvoidDensity = 0.5f;
+    private const float H2SAvoidDensity = 50;
     private const float H2SInternalLimit = 0.03f;
     private const float PreyValue = 40;
     private const int MaxEvents = 60;
@@ -74,7 +74,7 @@ public sealed class Autopilot
 
     public string? CurrentActivity { get; private set; }
 
-    public bool PauseOnThreat { get; set; } = true;
+    public bool PauseOnThreat { get; set; } = false;
 
     /// <summary>
     ///   How often engulf mode was switched on for a digestible chunk (for the journal)
@@ -506,8 +506,13 @@ public sealed class Autopilot
             var away = here - threat.Value;
             away.Y = 0;
             SwimTowards(ref control, here, here + away.Normalized() * 30);
+
+            // Out of ATP the cell takes starvation damage on top of the attack: flee at half effort to keep some ATP
+            if (atp < atpCapacity * 0.15f)
+                control.MovementDirection = Forward * 0.5f;
+
             StopEngulfIfOurs(stage);
-            CurrentActivity = "fleeing";
+            CurrentActivity = atp < atpCapacity * 0.15f ? "fleeing (saving ATP)" : "fleeing";
             return;
         }
 
@@ -994,7 +999,7 @@ public sealed class Autopilot
                 // cells onto the pilus, which deals steady damage without ever engulfing)
                 bool canEngulf = HexCount(entity) >= myHexes * Constants.ENGULF_SIZE_RATIO_REQ;
                 if (!canEngulf && !(HasPilus(member) &&
-                        (distance < ThreatDistance * 0.6f || InEngulfMode(entity))))
+                        (distance < ThreatDistance || InEngulfMode(entity))))
                 {
                     return;
                 }
