@@ -24,7 +24,7 @@ public sealed class Autopilot
     private const float HazardScanDistance = 60;
     private const float HazardFleeDistance = 16;
     private const float HazardCloudClearance = 12;
-    private const float H2SAvoidDensity = 2;
+    private const float H2SAvoidDensity = 0.5f;
     private const float H2SInternalLimit = 0.03f;
     private const float PreyValue = 40;
     private const int MaxEvents = 60;
@@ -39,6 +39,8 @@ public sealed class Autopilot
     private readonly Dictionary<Compound, float> cloudSample = new();
     private readonly List<Vector3> hazards = new();
     private bool inH2S;
+    private double lastH2STime = -100;
+    private float maxH2SSinceCheck;
 
     private PlayerMicrobeInput? disabledInput;
     private bool weEngulfing;
@@ -431,6 +433,10 @@ public sealed class Autopilot
         float atp = bag.GetCompoundAmount(Compound.ATP);
         float atpCapacity = Math.Max(0.01f, bag.GetCapacityForCompound(Compound.ATP));
         lastAtp = atp;
+        float h2sNow = bag.GetCompoundAmount(Compound.Hydrogensulfide);
+        if (h2sNow > 0.01f)
+            lastH2STime = now;
+        maxH2SSinceCheck = Math.Max(maxH2SSinceCheck, h2sNow);
         if (player.Has<Health>())
         {
             float health = player.Get<Health>().CurrentHealth;
@@ -438,13 +444,14 @@ public sealed class Autopilot
             {
                 Log("damage", $"Health {healthAtLastCheck:0.#} -> {health:0.#} (ATP {atp:0.##}, " +
                     $"glucose {bag.GetCompoundAmount(Compound.Glucose):0.##}, " +
-                    $"H2S {bag.GetCompoundAmount(Compound.Hydrogensulfide):0.##}, " +
+                    $"H2S {h2sNow:0.###} (max {maxH2SSinceCheck:0.###}, cloud {H2SAt(stage.WorldSimulation.CloudSystem, here):0.##}), " +
                     $"heat {bag.GetCompoundAmount(Compound.Temperature):0.##}, " +
                     $"activity {CurrentActivity ?? "none"}, nearest other cell: {NearestOtherCell(stage, player, here)}, " +
                     $"sources: {DamageSources(player)}, touch hazards nearby: {hazards.Count}, " +
                     $"radiation {bag.GetCompoundAmount(Compound.Radiation):0.##}, " +
                     $"maxHealth {player.Get<Health>().MaxHealth:0.#}, other compounds: {OtherCompounds(bag)})");
                 healthAtLastCheck = health;
+                maxH2SSinceCheck = 0;
             }
             else if (health > healthAtLastCheck)
             {
@@ -531,7 +538,7 @@ public sealed class Autopilot
             var clouds = stage.WorldSimulation.CloudSystem;
             float h2sHere = H2SAt(clouds, here);
             float h2sInside = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-            if (h2sHere > H2SAvoidDensity || h2sInside > H2SInternalLimit)
+            if (h2sHere > H2SAvoidDensity || h2sInside > H2SInternalLimit || now - lastH2STime < 2)
             {
                 Vector3? exit = null;
                 float lowest = float.MaxValue;
