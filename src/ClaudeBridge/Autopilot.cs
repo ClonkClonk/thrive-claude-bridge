@@ -39,6 +39,7 @@ public sealed class Autopilot
     private readonly Dictionary<Compound, float> cloudSample = new();
     private readonly List<Vector3> hazards = new();
     private bool inH2S;
+    private bool lastRevertOffered;
     private double lastH2STime = -100;
     private float maxH2SSinceCheck;
 
@@ -287,6 +288,17 @@ public sealed class Autopilot
         }
 
         lastAlive = alive;
+
+        // The game offers to revert to the last editor after several deaths: tell Claude and hold still to decide
+        bool revertOffered = RevertBridge.IsOffered(stage);
+        if (revertOffered && !lastRevertOffered)
+        {
+            Log("revert_offered", "The game offers to go back to the previous editor (GET /revert, /revert/accept)");
+            if (InControl && !IsPaused())
+                Pause("auto pause: revert to editor offered");
+        }
+
+        lastRevertOffered = revertOffered;
 
         if (!alive)
             return;
