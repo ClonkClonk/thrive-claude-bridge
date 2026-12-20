@@ -45,6 +45,7 @@ public sealed class Autopilot
     private double lastH2STime = -100;
     private float maxH2SSinceCheck;
     private float lastH2SAmount;
+    private double editorReadySince = -1;
 
     private PlayerMicrobeInput? disabledInput;
     private bool weEngulfing;
@@ -318,6 +319,7 @@ public sealed class Autopilot
         {
             Log("editor_ready", "Reproduction complete, the editor can be entered");
             waitingToEnterEditor = true;
+            editorReadySince = -1;
         }
 
         // The cell keeps its compounds and health through the editor, so enter only once it is not starving
@@ -329,11 +331,18 @@ public sealed class Autopilot
             bool healthy = !player.Has<Health>() ||
                 player.Get<Health>().CurrentHealth >= player.Get<Health>().MaxHealth * 0.5f;
 
-            float glucoseFillNow = vitals.GetCompoundAmount(Compound.Glucose) /
-                Math.Max(0.01f, vitals.GetCapacityForCompound(Compound.Glucose));
+            // Iron eaters run on iron, everyone else on glucose
+            var fuelCompound = IsIronEater(player) ? Compound.Iron : Compound.Glucose;
+            float glucoseFillNow = vitals.GetCompoundAmount(fuelCompound) /
+                Math.Max(0.01f, vitals.GetCapacityForCompound(fuelCompound));
+            if (editorReadySince < 0)
+                editorReadySince = now;
+
+            // Never wait for fuel forever: after two minutes the editor is entered anyway
+            bool waitedTooLong = now - editorReadySince > 120;
             bool fuelled = glucoseFillNow >= 0.4f;
 
-            if (InControl && AutoEnterEditor && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
+            if (InControl && AutoEnterEditor && !waitedTooLong && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
             {
                 // Rest until ATP and health recover (only works while there is glucose to burn)
                 ref var restControl = ref player.Get<MicrobeControl>();
@@ -343,7 +352,7 @@ public sealed class Autopilot
                 return;
             }
 
-            if (InControl && AutoEnterEditor && healthy && (!fuelled || atpFill < 0.6f))
+            if (InControl && AutoEnterEditor && !waitedTooLong && healthy && (!fuelled || atpFill < 0.6f))
             {
                 // Out of fuel: keep gathering (normal behaviour below) before entering the editor, otherwise the
                 // new generation starts starving
@@ -353,6 +362,7 @@ public sealed class Autopilot
             {
                 fuelGatheringBeforeEditor = false;
                 waitingToEnterEditor = false;
+                editorReadySince = -1;
                 if (InControl && AutoEnterEditor && !stage.MovingToEditor && stage.HUD.StartMoveToEditor())
                 {
                     // In the editor the game world is frozen, so nothing can happen to the cell while Claude is away
