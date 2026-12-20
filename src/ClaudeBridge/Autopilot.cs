@@ -24,6 +24,8 @@ public sealed class Autopilot
     private const float HazardScanDistance = 60;
     private const float HazardFleeDistance = 16;
     private const float HazardCloudClearance = 12;
+    private const float H2SAvoidDensity = 2;
+    private const float H2SInternalLimit = 0.03f;
     private const float PreyValue = 40;
     private const int MaxEvents = 60;
     private const float RestBelowAtp = 0.2f;
@@ -36,6 +38,7 @@ public sealed class Autopilot
     private readonly Random random = new();
     private readonly Dictionary<Compound, float> cloudSample = new();
     private readonly List<Vector3> hazards = new();
+    private bool inH2S;
 
     private PlayerMicrobeInput? disabledInput;
     private bool weEngulfing;
@@ -522,6 +525,48 @@ public sealed class Autopilot
             }
         }
 
+        // Hydrogen sulfide poisons cells without chemosynthesizing proteins: leave such clouds before anything else
+        if (Mode != "idle" && !HasHydrogenSulfideProtection(player))
+        {
+            var clouds = stage.WorldSimulation.CloudSystem;
+            float h2sHere = H2SAt(clouds, here);
+            float h2sInside = bag.GetCompoundAmount(Compound.Hydrogensulfide);
+            if (h2sHere > H2SAvoidDensity || h2sInside > H2SInternalLimit)
+            {
+                Vector3? exit = null;
+                float lowest = float.MaxValue;
+                for (int i = 0; i < 16; ++i)
+                {
+                    float angle = i * Mathf.Tau / 16;
+                    var direction = new Vector3(Mathf.Sin(angle), 0, -Mathf.Cos(angle));
+                    var near = here + direction * 10;
+                    if (NearHazard(near))
+                        continue;
+
+                    float total = H2SAt(clouds, near) + H2SAt(clouds, here + direction * 25) * 0.7f;
+                    if (total < lowest)
+                    {
+                        lowest = total;
+                        exit = here + direction * 30;
+                    }
+                }
+
+                if (!inH2S)
+                    Log("h2s", $"Leaving a hydrogen sulfide cloud (density {h2sHere:0.##}, inside {h2sInside:0.###})");
+
+                inH2S = true;
+                resting = false;
+                if (exit != null)
+                    SwimTowards(ref control, here, exit.Value);
+
+                StopEngulfIfOurs(stage);
+                CurrentActivity = "leaving a hydrogen sulfide cloud";
+                return;
+            }
+
+            inH2S = false;
+        }
+
         // Resting only helps when there is fuel to turn into ATP. Without glucose the cell must find food instead.
         float glucoseFill = bag.GetCompoundAmount(Compound.Glucose) /
             Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Glucose));
@@ -618,6 +663,7 @@ public sealed class Autopilot
 
         // Best cloud direction
         var clouds = stage.WorldSimulation.CloudSystem;
+        bool avoidH2S = !HasHydrogenSulfideProtection(player);
         Vector3? bestPoint = null;
         float bestScore = 0;
         for (int i = 0; i < 16; ++i)
@@ -631,7 +677,15 @@ public sealed class Autopilot
                 if (NearHazard(point))
                     continue;
 
+                if (avoidH2S && (H2SAt(clouds, point) > H2SAvoidDensity ||
+                        H2SAt(clouds, here + direction * (distance * 0.5f)) > H2SAvoidDensity))
+                {
+                    continue;
+                }
+
+                cloudSample.Clear();
                 clouds.GetAllAvailableAt(point, cloudSample, true);
+
                 float score = 0;
                 foreach (var entry in cloudSample)
                 {
@@ -952,6 +1006,13 @@ public sealed class Autopilot
     private static bool InEngulfMode(Entity entity)
     {
         return entity.Has<MicrobeControl>() && entity.Get<MicrobeControl>().State == MicrobeState.Engulf;
+    }
+
+    private float H2SAt(CompoundCloudSystem clouds, Vector3 point)
+    {
+        cloudSample.Clear();
+        clouds.GetAllAvailableAt(point, cloudSample, false);
+        return cloudSample.TryGetValue(Compound.Hydrogensulfide, out var amount) ? amount : 0;
     }
 
     private bool NearHazard(Vector3 point)
