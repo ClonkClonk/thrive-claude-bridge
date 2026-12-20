@@ -567,7 +567,8 @@ public sealed class Autopilot
             var clouds = stage.WorldSimulation.CloudSystem;
             float h2sHere = H2SAt(clouds, here);
             float h2sInside = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-            if (h2sHere > H2SAvoidDensity || h2sInside > H2SInternalLimit || now - lastH2STime < 2)
+            if (h2sHere > H2SAvoidDensity || (h2sInside > H2SInternalLimit && now - lastH2STime < 10) ||
+                now - lastH2STime < 2)
             {
                 Vector3? exit = null;
                 float lowest = float.MaxValue;
