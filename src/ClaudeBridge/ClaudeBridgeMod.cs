@@ -129,6 +129,9 @@ public class ClaudeBridgeMod : IMod
         Controlled(bridge, "/control/release", _ => autopilot!.ReleaseControl());
         Controlled(bridge, "/pause", _ => autopilot!.Pause("paused by Claude"));
         Controlled(bridge, "/resume", _ => autopilot!.Resume());
+        bridge.OnMainThread("/extinction", _ => ExtinctionBridge.State(modInterface!.CurrentScene));
+        Controlled(bridge, "/extinction/move", request =>
+            ExtinctionBridge.Move(modInterface!.CurrentScene, ReadInt(request, "patch") ?? -1));
         Controlled(bridge, "/goal", request => autopilot!.SetGoal(request.QueryString["mode"] ?? "idle",
             ReadCompounds(request.QueryString["compounds"]), ReadTarget(request)));
         Controlled(bridge, "/action", request =>
