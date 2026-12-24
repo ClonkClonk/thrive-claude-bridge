@@ -196,6 +196,14 @@ public class ClaudeBridgeMod : IMod
             modInterface!.CurrentScene, ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0,
             ReadInt(request, "rotation") ?? 0));
 
+        bridge.OnMainThread("/editor/upgrades", _ => UpgradeBridge.GetState(modInterface!.CurrentScene));
+        Controlled(bridge, "/editor/upgrade", request => UpgradeBridge.Apply(modInterface!.CurrentScene,
+            ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0, request.QueryString["name"],
+            float.TryParse(request.QueryString["value"], NumberStyles.Float, CultureInfo.InvariantCulture,
+                out var upgradeValue) ?
+                upgradeValue :
+                null, request.QueryString["species"]));
+
         bridge.OnMainThread("/multi/state", _ => MulticellularBridge.GetState(modInterface!.CurrentScene));
         bridge.OnMainThread("/multi/positions", request => MulticellularBridge.ValidPositions(
             modInterface!.CurrentScene, request.QueryString["type"] ?? string.Empty, ReadInt(request, "limit") ?? 20));
