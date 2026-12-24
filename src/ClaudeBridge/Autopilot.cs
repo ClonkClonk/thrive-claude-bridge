@@ -20,6 +20,12 @@ public sealed class Autopilot
 
     private const float ArriveDistance = 4;
     private const float ThreatDistance = 45;
+    private const float HunterThreatDistance = 30;
+    private const float HuntRange = 130;
+    private const float ToxinRange = 45;
+    private const float ToxinSpeed = 25;
+    private const double HuntGiveUpSeconds = 25;
+    private const double IgnorePreySeconds = 40;
     private const float ChunkEngulfDistance = 14;
     private const float HazardScanDistance = 60;
     private const float RadiationMargin = 8;
@@ -71,6 +77,13 @@ public sealed class Autopilot
     private float lastHealth;
     private float lastAtp;
 
+    private readonly Dictionary<Entity, double> ignoredPrey = new();
+    private Entity huntTarget;
+    private bool hasHuntTarget;
+    private double huntStarted;
+    private bool huntFallback;
+    private int lastEngulfedCount;
+
     public bool InControl { get; private set; }
 
     public string Mode { get; private set; } = "idle";
@@ -113,6 +126,22 @@ public sealed class Autopilot
     public bool PauseOnDeath { get; set; } = true;
 
     /// <summary>
+    ///   In hunt mode clouds are only an emergency ration: below this glucose fill the cell gathers instead.
+    ///   0 means strictly prey only.
+    /// </summary>
+    public float HuntCloudsBelow { get; set; } = 0.25f;
+
+    /// <summary>
+    ///   Cells of other species swallowed since the mod started (for the journal)
+    /// </summary>
+    public int PreySwallowed { get; private set; }
+
+    /// <summary>
+    ///   Toxin shots fired since the mod started (for the journal)
+    /// </summary>
+    public int ToxinsFired { get; private set; }
+
+    /// <summary>
     ///   Pause after this many unpaused seconds so Claude can check in. 0 disables it.
     /// </summary>
     public double CheckpointSeconds { get; set; }
@@ -128,6 +157,8 @@ public sealed class Autopilot
             wantedCompounds = WantedCompounds.Select(c => c.ToString()),
             chunksTargeted = ChunksTargeted,
             siderophoresFired = SiderophoresFired,
+            preySwallowed = PreySwallowed,
+            toxinsFired = ToxinsFired,
             restCount = RestCount,
             reproductionProgress = reproductionSamples.Count > 0 ? Math.Round(reproductionSamples[^1].Progress, 2) : (double?)null,
             editorEtaSeconds = EditorEtaSeconds(),
@@ -139,6 +170,7 @@ public sealed class Autopilot
                 pauseOnEditorReady = PauseOnEditorReady,
                 autoEnterEditor = AutoEnterEditor,
                 pauseOnDeath = PauseOnDeath,
+                huntCloudsBelow = HuntCloudsBelow,
                 checkpointSeconds = CheckpointSeconds,
             },
             pausedByClaude = pausedByUs && IsPaused(),
@@ -461,6 +493,7 @@ public sealed class Autopilot
         ref var position = ref player.Get<WorldPosition>();
         ref var control = ref player.Get<MicrobeControl>();
         var here = position.Position;
+        control.Sprinting = false;
 
         // Remember vitals so a death can be explained afterwards
         var bag = player.Get<CompoundStorage>().Compounds;
@@ -625,9 +658,10 @@ public sealed class Autopilot
             var clouds = stage.WorldSimulation.CloudSystem;
             float h2sHere = H2SAt(clouds, here);
             float h2sInside = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-            // A starving iron eater must reach its iron: then only dense clouds count, not trickle uptake
-            bool fuelEmpty = IsIronEater(player) && bag.GetCompoundAmount(Compound.Iron) <
-                0.25f * Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Iron));
+            // A starving cell must reach its food: then only dense clouds count, not trickle uptake
+            var fuelNeeded = IsIronEater(player) ? Compound.Iron : Compound.Glucose;
+            bool fuelEmpty = bag.GetCompoundAmount(fuelNeeded) <
+                0.25f * Math.Max(0.01f, bag.GetCapacityForCompound(fuelNeeded));
             if (h2sHere > H2SAvoidDensity || (!fuelEmpty && ((h2sInside > H2SInternalLimit && now - lastH2STime < 10) ||
                     now - lastH2STime < 2)))
             {
@@ -721,7 +755,8 @@ public sealed class Autopilot
         }
     }
 
-    private void Gather(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now)
+    private void Gather(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now,
+        bool useClouds = true)
     {
         var storage = player.Get<CompoundStorage>().Compounds;
 
@@ -805,7 +840,7 @@ public sealed class Autopilot
                 }
 
                 score /= 1 + distance * 0.05f;
-                if (score > bestScore)
+                if (useClouds && score > bestScore)
                 {
                     bestScore = score;
                     bestPoint = point;
@@ -979,48 +1014,188 @@ public sealed class Autopilot
         CurrentActivity = "searching (nothing wanted nearby)";
     }
 
+    /// <summary>
+    ///   Predator mode: live prey first (swallow it, or kill it with pilus and toxins), then the remains of dead
+    ///   cells. Clouds are only used when glucose runs low, see <see cref="HuntCloudsBelow"/>.
+    /// </summary>
     private void Hunt(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now)
     {
-        int myHexes = Math.Max(1, HexCount(player));
+        var storage = player.Get<CompoundStorage>().Compounds;
+        float glucoseFill = storage.GetCompoundAmount(Compound.Glucose) /
+            Math.Max(0.01f, storage.GetCapacityForCompound(Compound.Glucose));
+
+        // Hysteresis, so the cell does not switch between clouds and prey every frame
+        if (glucoseFill < HuntCloudsBelow)
+            huntFallback = true;
+        else if (glucoseFill > Math.Min(0.9f, HuntCloudsBelow + 0.35f))
+            huntFallback = false;
+
+        foreach (var expired in ignoredPrey.Where(p => p.Value < now).Select(p => p.Key).ToList())
+            ignoredPrey.Remove(expired);
+
+        ref var organelles = ref player.Get<OrganelleContainer>();
+        ref var engulfer = ref player.Get<Engulfer>();
+        CountSwallowedPrey(ref engulfer);
+
         uint mySpecies = player.Get<SpeciesMember>().ID;
+        bool canEngulfAtAll = player.Get<CellProperties>().MembraneType.CanEngulf;
+        bool hasPilus = HasPilus(player.Get<SpeciesMember>());
+        bool hasToxin = organelles.AgentVacuoleCount > 0;
+        float toxin = storage.GetCompoundAmount(Compound.Oxytoxy);
 
-        Vector3? preyPoint = null;
-        float preyDistance = float.MaxValue;
-        stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, SpeciesMember>(),
-            (Entity entity, ref WorldPosition preyPosition, ref SpeciesMember member) =>
+        // ref locals cannot be captured by the query below
+        var myOrganelles = organelles;
+        var myEngulfer = engulfer;
+
+        bool found = false;
+        Entity best = default;
+        Vector3 bestPosition = default;
+        bool bestSwallowable = false;
+        float bestScore = 0;
+
+        stage.WorldSimulation.EntitySystem.Query(
+            new QueryDescription().WithAll<WorldPosition, Engulfable, SpeciesMember>(),
+            (Entity entity, ref WorldPosition preyPosition, ref Engulfable engulfable, ref SpeciesMember member) =>
             {
-                if (entity == player || member.ID == mySpecies || entity.Has<MicrobeColonyMember>())
+                if (entity == player || member.ID == mySpecies || ignoredPrey.ContainsKey(entity))
                     return;
 
-                if (entity.Has<Health>() && entity.Get<Health>().Dead)
+                if (engulfable.PhagocytosisStep != PhagocytosisPhase.None ||
+                    (entity.Has<Health>() && entity.Get<Health>().Dead))
+                {
                     return;
-
-                if (HexCount(entity) * Constants.ENGULF_SIZE_RATIO_REQ > myHexes)
-                    return;
+                }
 
                 float distance = (preyPosition.Position - here).Length();
-                if (distance < preyDistance && distance < 90)
+                if (distance > HuntRange || NearHazard(preyPosition.Position))
+                    return;
+
+                bool swallowable = canEngulfAtAll &&
+                    myOrganelles.CanDigestObject(ref engulfable) == DigestCheckResult.Ok &&
+                    myEngulfer.CanEngulfObject(mySpecies, entity) == EngulfCheckResult.Ok;
+
+                // Weapons also work on cells that are too big to swallow, but not on ones that would swallow me
+                bool killable = (hasPilus || (hasToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
+                if (!swallowable && !killable)
+                    return;
+
+                float size = Math.Min(engulfable.AdjustedEngulfSize, 20);
+                float score = (swallowable ? 2 : 1) * (1 + size * 0.15f) / (1 + distance * 0.06f);
+
+                // Stay with a prey once chosen instead of zigzagging between two
+                if (hasHuntTarget && entity == huntTarget)
+                    score *= 1.6f;
+
+                if (score > bestScore)
                 {
-                    preyDistance = distance;
-                    preyPoint = preyPosition.Position;
+                    found = true;
+                    bestScore = score;
+                    best = entity;
+                    bestPosition = preyPosition.Position;
+                    bestSwallowable = swallowable;
                 }
             });
 
-        if (preyPoint == null)
+        // When hungry, only prey that is practically in reach is worth more than food that cannot run away
+        bool closeEnough = found && (bestPosition - here).Length() < 25;
+        if (!found || (huntFallback && !closeEnough))
         {
-            StopEngulfIfOurs(stage);
-            Wander(ref control, here, now);
-            CurrentActivity = "searching for prey";
+            hasHuntTarget = false;
+            ForageRemains(stage, player, ref control, here, now, huntFallback);
             return;
         }
 
-        SwimTowards(ref control, here, preyPoint.Value);
-        if (preyDistance < 20)
+        if (!hasHuntTarget || best != huntTarget)
+        {
+            hasHuntTarget = true;
+            huntTarget = best;
+            huntStarted = now;
+        }
+        else if (now - huntStarted > HuntGiveUpSeconds)
+        {
+            // Too fast for me: leave it alone for a while instead of burning all ATP behind it
+            ignoredPrey[best] = now + IgnorePreySeconds;
+            hasHuntTarget = false;
+            StopEngulfIfOurs(stage);
+            return;
+        }
+
+        float preyDistance = (bestPosition - here).Length();
+
+        // Aim ahead of the prey
+        var velocity = best.Has<Physics>() ? best.Get<Physics>().Velocity : Vector3.Zero;
+        velocity.Y = 0;
+        var aim = bestPosition + velocity * Math.Min(preyDistance / ToxinSpeed, 1.5f);
+        SwimTowards(ref control, here, aim);
+
+        float atpFill = storage.GetCompoundAmount(Compound.ATP) /
+            Math.Max(0.01f, storage.GetCapacityForCompound(Compound.ATP));
+        control.Sprinting = preyDistance is > 6 and < 35 && atpFill > 0.5f && !control.OutOfSprint;
+
+        // Swallowable prey is worth more alive, so toxins are for the ones that are too big or keep escaping
+        bool wantToxin = !bestSwallowable || now - huntStarted > 8;
+        if (hasToxin && wantToxin && toxin > 0.2f && preyDistance < ToxinRange && FacingTarget(player, here, aim) &&
+            control.EmitToxin(ref organelles, storage, player))
+        {
+            ++ToxinsFired;
+        }
+
+        // Engulf mode slows the cell to 59 % and costs ATP, so it is only switched on for the final metres
+        float reach = 5 + 1.3f * MathF.Sqrt(HexCount(player)) + 1.3f * MathF.Sqrt(HexCount(best));
+        if (bestSwallowable && preyDistance < reach)
             StartEngulf(stage, ref control);
-        else
+        else if (preyDistance > reach * 1.4f || !bestSwallowable)
             StopEngulfIfOurs(stage);
 
-        CurrentActivity = "chasing prey";
+        CurrentActivity = $"{(bestSwallowable ? "chasing" : "attacking")} " +
+            $"{best.Get<SpeciesMember>().Species.FormattedName} at {preyDistance:0}";
+    }
+
+    /// <summary>
+    ///   No prey worth chasing: eat what dead cells left behind. Clouds only count in an emergency.
+    /// </summary>
+    private void ForageRemains(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now,
+        bool useClouds)
+    {
+        WantedCompounds.Clear();
+        WantedCompounds.UnionWith([Compound.Glucose, Compound.Ammonia, Compound.Phosphates]);
+        Gather(stage, player, ref control, here, now, useClouds);
+        CurrentActivity = useClouds ?
+            $"hungry, {CurrentActivity}" :
+            $"no prey in range, {CurrentActivity}";
+    }
+
+    private void CountSwallowedPrey(ref Engulfer engulfer)
+    {
+        int count = 0;
+        if (engulfer.EngulfedObjects != null)
+        {
+            foreach (var entity in engulfer.EngulfedObjects)
+            {
+                if (entity.IsAlive() && entity.Has<SpeciesMember>())
+                    ++count;
+            }
+        }
+
+        if (count > lastEngulfedCount)
+        {
+            PreySwallowed += count - lastEngulfedCount;
+            Log("prey", $"Swallowed a cell (total {PreySwallowed})");
+            hasHuntTarget = false;
+        }
+
+        lastEngulfedCount = count;
+    }
+
+    private static bool FacingTarget(Entity player, Vector3 here, Vector3 target)
+    {
+        var direction = target - here;
+        direction.Y = 0;
+        if (direction.LengthSquared() < 0.01f)
+            return true;
+
+        var facing = player.Get<WorldPosition>().Rotation * Forward;
+        return facing.Dot(direction.Normalized()) > 0.985f;
     }
 
     /// <summary>
@@ -1110,10 +1285,15 @@ public sealed class Autopilot
 
     private Vector3? FindThreat(MicrobeStage stage, Entity player, Vector3 here)
     {
-        int myHexes = Math.Max(1, HexCount(player));
         uint mySpecies = player.Get<SpeciesMember>().ID;
         Vector3? closest = null;
-        float closestDistance = ThreatDistance;
+
+        // A hunter that keeps running from everything never eats: it only yields to cells that can swallow it, at a
+        // shorter distance, and to pili once it is wounded
+        bool hunting = Mode == "hunt";
+        float closestDistance = hunting ? HunterThreatDistance : ThreatDistance;
+        bool hunterHoldsGround = hunting && (!player.Has<Health>() ||
+            player.Get<Health>().CurrentHealth > player.Get<Health>().MaxHealth * 0.6f);
 
         stage.WorldSimulation.EntitySystem.Query(new QueryDescription().WithAll<WorldPosition, SpeciesMember>(),
             (Entity entity, ref WorldPosition otherPosition, ref SpeciesMember member) =>
@@ -1128,12 +1308,11 @@ public sealed class Autopilot
 
                 // Big enough to engulf me, or armed with a pilus and close / in engulf mode (whirlpool cilia pull
                 // cells onto the pilus, which deals steady damage without ever engulfing)
-                bool canEngulf = HexCount(entity) >= myHexes * Constants.ENGULF_SIZE_RATIO_REQ;
-                if (!canEngulf && !(HasPilus(member) &&
-                        (distance < ThreatDistance || InEngulfMode(entity))))
-                {
+                bool canEngulf = CanSwallow(entity, player);
+                bool pilusThreat = !hunterHoldsGround && HasPilus(member) &&
+                    (distance < ThreatDistance || InEngulfMode(entity));
+                if (!canEngulf && !pilusThreat)
                     return;
-                }
 
                 if (distance < closestDistance)
                 {
@@ -1143,6 +1322,21 @@ public sealed class Autopilot
             });
 
         return closest;
+    }
+
+    /// <summary>
+    ///   Whether one cell could engulf the other, by the sizes the game itself compares (nuclei count double)
+    /// </summary>
+    private static bool CanSwallow(Entity eater, Entity target)
+    {
+        if (eater.Has<CellProperties>() && !eater.Get<CellProperties>().MembraneType.CanEngulf)
+            return false;
+
+        if (!eater.Has<Engulfer>() || !target.Has<Engulfable>())
+            return HexCount(eater) >= HexCount(target) * Constants.ENGULF_SIZE_RATIO_REQ;
+
+        return eater.Get<Engulfer>().EngulfingSize >=
+            target.Get<Engulfable>().AdjustedEngulfSize * Constants.ENGULF_SIZE_RATIO_REQ;
     }
 
     private static bool HasPilus(SpeciesMember member)

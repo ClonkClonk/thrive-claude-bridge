@@ -213,6 +213,12 @@ public class ClaudeBridgeMod : IMod
             pilot.PauseOnEditorReady = ReadBool(request, "pauseOnEditorReady") ?? pilot.PauseOnEditorReady;
             pilot.PauseOnDeath = ReadBool(request, "pauseOnDeath") ?? pilot.PauseOnDeath;
             pilot.AutoEnterEditor = ReadBool(request, "autoEnterEditor") ?? pilot.AutoEnterEditor;
+            if (float.TryParse(request.QueryString["huntCloudsBelow"], NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out var cloudsBelow))
+            {
+                pilot.HuntCloudsBelow = Math.Clamp(cloudsBelow, 0, 1);
+            }
+
             pilot.ColonyTarget = Math.Clamp(ReadInt(request, "colonyTarget") ?? pilot.ColonyTarget, 2, 30);
             if (double.TryParse(request.QueryString["checkpointSeconds"], NumberStyles.Float,
                     CultureInfo.InvariantCulture, out var seconds))
