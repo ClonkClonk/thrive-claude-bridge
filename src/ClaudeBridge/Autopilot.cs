@@ -22,9 +22,12 @@ public sealed class Autopilot
     private const float ThreatDistance = 45;
     private const float ChunkEngulfDistance = 14;
     private const float HazardScanDistance = 60;
+    private const float RadiationMargin = 8;
     private const float HazardFleeDistance = 16;
     private const float HazardCloudClearance = 12;
     private const float H2SAvoidDensity = 50;
+    private const float IronChunkRange = 220;
+    private const float SiderophoreDistance = 22;
     private const float H2SInternalLimit = 0.03f;
     private const float PreyValue = 40;
     private const int MaxEvents = 60;
@@ -38,10 +41,14 @@ public sealed class Autopilot
     private readonly Random random = new();
     private readonly Dictionary<Compound, float> cloudSample = new();
     private readonly List<Vector3> hazards = new();
+    private readonly List<(Vector3 Position, float Radius)> radiationSources = new();
     private bool inH2S;
     private bool lastRevertOffered;
     private double lastH2STime = -100;
     private float maxH2SSinceCheck;
+    private float lastH2SAmount;
+    private bool inRadiation;
+    private double editorReadySince = -1;
 
     private PlayerMicrobeInput? disabledInput;
     private bool weEngulfing;
@@ -82,6 +89,11 @@ public sealed class Autopilot
     public int ChunksTargeted { get; private set; }
 
     /// <summary>
+    ///   Siderophores fired at big iron chunks (for the journal)
+    /// </summary>
+    public int SiderophoresFired { get; private set; }
+
+    /// <summary>
     ///   How often the cell had to stop swimming because ATP ran low
     /// </summary>
     public int RestCount { get; private set; }
@@ -115,6 +127,7 @@ public sealed class Autopilot
             activity = CurrentActivity,
             wantedCompounds = WantedCompounds.Select(c => c.ToString()),
             chunksTargeted = ChunksTargeted,
+            siderophoresFired = SiderophoresFired,
             restCount = RestCount,
             reproductionProgress = reproductionSamples.Count > 0 ? Math.Round(reproductionSamples[^1].Progress, 2) : (double?)null,
             editorEtaSeconds = EditorEtaSeconds(),
@@ -309,6 +322,7 @@ public sealed class Autopilot
         {
             Log("editor_ready", "Reproduction complete, the editor can be entered");
             waitingToEnterEditor = true;
+            editorReadySince = -1;
         }
 
         // The cell keeps its compounds and health through the editor, so enter only once it is not starving
@@ -320,11 +334,18 @@ public sealed class Autopilot
             bool healthy = !player.Has<Health>() ||
                 player.Get<Health>().CurrentHealth >= player.Get<Health>().MaxHealth * 0.5f;
 
-            float glucoseFillNow = vitals.GetCompoundAmount(Compound.Glucose) /
-                Math.Max(0.01f, vitals.GetCapacityForCompound(Compound.Glucose));
+            // Iron eaters run on iron, everyone else on glucose
+            var fuelCompound = IsIronEater(player) ? Compound.Iron : Compound.Glucose;
+            float glucoseFillNow = vitals.GetCompoundAmount(fuelCompound) /
+                Math.Max(0.01f, vitals.GetCapacityForCompound(fuelCompound));
+            if (editorReadySince < 0)
+                editorReadySince = now;
+
+            // Never wait for fuel forever: after two minutes the editor is entered anyway
+            bool waitedTooLong = now - editorReadySince > 120;
             bool fuelled = glucoseFillNow >= 0.4f;
 
-            if (InControl && AutoEnterEditor && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
+            if (InControl && AutoEnterEditor && !waitedTooLong && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
             {
                 // Rest until ATP and health recover (only works while there is glucose to burn)
                 ref var restControl = ref player.Get<MicrobeControl>();
@@ -334,7 +355,7 @@ public sealed class Autopilot
                 return;
             }
 
-            if (InControl && AutoEnterEditor && healthy && (!fuelled || atpFill < 0.6f))
+            if (InControl && AutoEnterEditor && !waitedTooLong && healthy && (!fuelled || atpFill < 0.6f))
             {
                 // Out of fuel: keep gathering (normal behaviour below) before entering the editor, otherwise the
                 // new generation starts starving
@@ -344,6 +365,7 @@ public sealed class Autopilot
             {
                 fuelGatheringBeforeEditor = false;
                 waitingToEnterEditor = false;
+                editorReadySince = -1;
                 if (InControl && AutoEnterEditor && !stage.MovingToEditor && stage.HUD.StartMoveToEditor())
                 {
                     // In the editor the game world is frozen, so nothing can happen to the cell while Claude is away
@@ -446,8 +468,11 @@ public sealed class Autopilot
         float atpCapacity = Math.Max(0.01f, bag.GetCapacityForCompound(Compound.ATP));
         lastAtp = atp;
         float h2sNow = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-        if (h2sNow > 0.01f)
+        // Only fresh uptake counts: a small leftover amount that the cell cannot use stays forever and must not
+        // keep the autopilot fleeing (it starved cells in 1.3.0-1.4.1)
+        if (h2sNow > lastH2SAmount + 0.002f)
             lastH2STime = now;
+        lastH2SAmount = h2sNow;
         maxH2SSinceCheck = Math.Max(maxH2SSinceCheck, h2sNow);
         if (player.Has<Health>())
         {
@@ -528,6 +553,51 @@ public sealed class Autopilot
                     hazards.Add(hazardPosition.Position);
             });
 
+        // Radioactive chunks irradiate everything within their radius; without melanosomes that kills quickly
+        radiationSources.Clear();
+        bool radiationProtected = player.Has<OrganelleContainer>() &&
+            player.Get<OrganelleContainer>().RadiationProtection > 0;
+        if (!radiationProtected)
+        {
+            stage.WorldSimulation.EntitySystem.Query(
+                new QueryDescription().WithAll<WorldPosition, RadiationSource>(),
+                (Entity entity, ref WorldPosition sourcePosition, ref RadiationSource source) =>
+                {
+                    if (source.Radius <= 0)
+                        return;
+
+                    if ((sourcePosition.Position - here).Length() < source.Radius + HazardScanDistance)
+                        radiationSources.Add((sourcePosition.Position, source.Radius));
+                });
+        }
+
+        if (Mode != "idle" && radiationSources.Count > 0)
+        {
+            var push = Vector3.Zero;
+            foreach (var (sourcePosition, radius) in radiationSources)
+            {
+                var away = here - sourcePosition;
+                away.Y = 0;
+                float distance = away.Length();
+                if (distance < radius + RadiationMargin && distance > 0.01f)
+                    push += away.Normalized() * (radius + RadiationMargin - distance);
+            }
+
+            if (push.LengthSquared() > 0)
+            {
+                if (!inRadiation)
+                    Log("radiation", "Leaving the radius of a radioactive chunk");
+
+                inRadiation = true;
+                SwimTowards(ref control, here, here + push.Normalized() * 30);
+                StopEngulfIfOurs(stage);
+                CurrentActivity = "leaving radiation";
+                return;
+            }
+        }
+
+        inRadiation = false;
+
         if (Mode != "idle" && hazards.Count > 0)
         {
             var push = Vector3.Zero;
@@ -555,7 +625,11 @@ public sealed class Autopilot
             var clouds = stage.WorldSimulation.CloudSystem;
             float h2sHere = H2SAt(clouds, here);
             float h2sInside = bag.GetCompoundAmount(Compound.Hydrogensulfide);
-            if (h2sHere > H2SAvoidDensity || h2sInside > H2SInternalLimit || now - lastH2STime < 2)
+            // A starving iron eater must reach its iron: then only dense clouds count, not trickle uptake
+            bool fuelEmpty = IsIronEater(player) && bag.GetCompoundAmount(Compound.Iron) <
+                0.25f * Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Iron));
+            if (h2sHere > H2SAvoidDensity || (!fuelEmpty && ((h2sInside > H2SInternalLimit && now - lastH2STime < 10) ||
+                    now - lastH2STime < 2)))
             {
                 Vector3? exit = null;
                 float lowest = float.MaxValue;
@@ -594,6 +668,12 @@ public sealed class Autopilot
         // Resting only helps when there is fuel to turn into ATP. Without glucose the cell must find food instead.
         float glucoseFill = bag.GetCompoundAmount(Compound.Glucose) /
             Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Glucose));
+        // Iron eaters run on iron, not glucose
+        if (IsIronEater(player))
+        {
+            glucoseFill = bag.GetCompoundAmount(Compound.Iron) /
+                Math.Max(0.01f, bag.GetCapacityForCompound(Compound.Iron));
+        }
         // Phototrophs make their own glucose: resting still pays off for them without stored fuel
         bool phototroph = IsPhototroph(player);
         if (resting && glucoseFill < 0.1f && Mode != "idle" && !phototroph)
@@ -659,13 +739,18 @@ public sealed class Autopilot
             weights.Remove(Compound.Hydrogensulfide);
 
         // Starving: energy sources first
-        float glucoseCapacity = storage.GetCapacityForCompound(Compound.Glucose);
+        bool ironEater = IsIronEater(player);
+        var fuel = ironEater ? Compound.Iron : Compound.Glucose;
+        if (ironEater && !weights.ContainsKey(Compound.Iron))
+            weights[Compound.Iron] = 1;
+
+        float glucoseCapacity = storage.GetCapacityForCompound(fuel);
         bool starving = glucoseCapacity > 0 &&
-            storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.3f;
+            storage.GetCompoundAmount(fuel) / glucoseCapacity < 0.3f;
         if (starving)
         {
             // Raw materials the cell turns into glucose itself count as energy too
-            bool empty = storage.GetCompoundAmount(Compound.Glucose) / glucoseCapacity < 0.1f;
+            bool empty = storage.GetCompoundAmount(fuel) / glucoseCapacity < 0.1f;
             float factor = empty ? 10 : 4;
 
             // With no fuel left, chasing reproduction compounds only burns ATP: look for energy alone
@@ -673,12 +758,14 @@ public sealed class Autopilot
             {
                 foreach (var key in weights.Keys.ToList())
                 {
-                    if (key != Compound.Glucose && key != Compound.Hydrogensulfide && key != Compound.Temperature)
+                    if (key != Compound.Glucose && key != Compound.Hydrogensulfide && key != Compound.Temperature &&
+                        key != Compound.Iron)
                         weights[key] = 0;
                 }
             }
 
-            foreach (var energy in new[] { Compound.Glucose, Compound.Hydrogensulfide, Compound.Temperature })
+            foreach (var energy in new[]
+                         { Compound.Glucose, Compound.Hydrogensulfide, Compound.Temperature, Compound.Iron })
             {
                 if (weights.ContainsKey(energy))
                     weights[energy] *= factor;
@@ -743,7 +830,11 @@ public sealed class Autopilot
                     ref CompoundStorage chunkStorage) =>
                 {
                     float distance = (chunkPosition.Position - here).Length();
-                    if (distance > 70 || engulfable.PhagocytosisStep != PhagocytosisPhase.None)
+                    if (NearHazard(chunkPosition.Position))
+                        return;
+
+                    if (distance > (ironEater ? IronChunkRange : 70) ||
+                        engulfable.PhagocytosisStep != PhagocytosisPhase.None)
                         return;
 
                     if (organelles.CanDigestObject(ref engulfable) != DigestCheckResult.Ok ||
@@ -761,7 +852,8 @@ public sealed class Autopilot
                         float weight = weights.TryGetValue(pair.Key, out var w) ? w : 0.3f;
 
                         // Energy chunks (H2S, glucose) feed the cell for a long time: value them highly
-                        bool energy = pair.Key == Compound.Hydrogensulfide || pair.Key == Compound.Glucose;
+                        bool energy = pair.Key == Compound.Hydrogensulfide || pair.Key == Compound.Glucose ||
+                            (ironEater && pair.Key == Compound.Iron);
                         score += Math.Min(pair.Value, energy ? 200 : 50) * weight * (energy ? 3 : 1);
                     }
 
@@ -828,6 +920,45 @@ public sealed class Autopilot
         }
 
         StopEngulfIfOurs(stage);
+
+        // Iron eaters break pieces off big iron chunks with siderophores when iron runs low and no small piece is
+        // in reach. The small chunks that split off are then engulfed by the code above.
+        // Siderophores are an experimental feature in Thrive 2.0: only use them when this game allows them
+        // Big iron chunks also vent iron into the water around them, so iron eaters stay close to one
+        bool siderophoresAllowed = stage.WorldSettings.ExperimentalFeatures;
+        if (ironEater && player.Has<OrganelleContainer>() &&
+            player.Get<OrganelleContainer>().IronBreakdownEfficiency >= 1)
+        {
+            float ironFill = storage.GetCompoundAmount(Compound.Iron) /
+                Math.Max(0.01f, storage.GetCapacityForCompound(Compound.Iron));
+            if (ironFill < 0.9f)
+            {
+                var bigIron = NearestBigIronChunk(stage, here, IronChunkRange);
+                if (bigIron != null)
+                {
+                    float distance = (bigIron.Value - here).Length();
+                    if (distance > SiderophoreDistance)
+                    {
+                        SwimTowards(ref control, here, bigIron.Value);
+                        CurrentActivity = "swimming to a big iron chunk";
+                    }
+                    else
+                    {
+                        control.MovementDirection = Vector3.Zero;
+                        control.LookAtPoint = bigIron.Value;
+                        ref var organelleContainer = ref player.Get<OrganelleContainer>();
+                        if (siderophoresAllowed && control.EmitSiderophore(ref organelleContainer, player))
+                            ++SiderophoresFired;
+
+                        CurrentActivity = siderophoresAllowed ?
+                            "firing siderophores at a big iron chunk" :
+                            "resting at a big iron chunk";
+                    }
+
+                    return;
+                }
+            }
+        }
 
         if (bestPoint != null && bestScore > 0.001f)
         {
@@ -1047,6 +1178,12 @@ public sealed class Autopilot
                 return true;
         }
 
+        foreach (var (sourcePosition, radius) in radiationSources)
+        {
+            if ((sourcePosition - point).Length() < radius + RadiationMargin)
+                return true;
+        }
+
         return false;
     }
 
@@ -1082,6 +1219,38 @@ public sealed class Autopilot
         var organelles = player.Get<OrganelleContainer>().Organelles;
         return organelles != null && organelles.Count(o =>
             o.Definition.InternalName is "chromatophore" or "chloroplast") >= 3;
+    }
+
+    private static bool IsIronEater(Entity player)
+    {
+        if (!player.Has<OrganelleContainer>())
+            return false;
+
+        var organelles = player.Get<OrganelleContainer>().Organelles;
+        return organelles != null && organelles.Any(o =>
+            o.Definition.InternalName is "rusticyanin" or "ferroplast");
+    }
+
+    private Vector3? NearestBigIronChunk(MicrobeStage stage, Vector3 here, float range)
+    {
+        Vector3? best = null;
+        float bestDistance = range;
+        stage.WorldSimulation.EntitySystem.Query(
+            new QueryDescription().WithAll<WorldPosition, SiderophoreTarget, CompoundStorage>(),
+            (Entity entity, ref WorldPosition position, ref CompoundStorage chunkStorage) =>
+            {
+                if (chunkStorage.Compounds.GetCompoundAmount(Compound.Iron) < 50 || NearHazard(position.Position))
+                    return;
+
+                float distance = (position.Position - here).Length();
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = position.Position;
+                }
+            });
+
+        return best;
     }
 
     private static bool HasHydrogenSulfideProtection(Entity player)
