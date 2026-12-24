@@ -24,6 +24,7 @@ public sealed class Autopilot
     private const float HunterPilusDistance = 18;
     private const float HuntRange = 130;
     private const float ToxinRange = 45;
+    private const float SlowingToxinRange = 30;
     private const float ToxinSpeed = 25;
     private const double HuntGiveUpSeconds = 15;
     private const float FuelCloudRange = 60;
@@ -1070,6 +1071,7 @@ public sealed class Autopilot
         bool hasPilus = HasPilus(player.Get<SpeciesMember>());
         bool hasToxin = organelles.AgentVacuoleCount > 0;
         float toxin = storage.GetCompoundAmount(Compound.Oxytoxy);
+        bool killingToxin = hasToxin && !HasSlowingToxin(player.Get<SpeciesMember>());
 
         // ref locals cannot be captured by the query below
         var myOrganelles = organelles;
@@ -1113,7 +1115,7 @@ public sealed class Autopilot
                     myEngulfer.CanEngulfObject(mySpecies, entity) == EngulfCheckResult.Ok;
 
                 // Weapons also work on cells that are too big to swallow, but not on ones that would swallow me
-                bool killable = fitToFight && distance < 60 && (hasPilus || (hasToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
+                bool killable = fitToFight && distance < 60 && (hasPilus || (killingToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
                 if (!swallowable && !killable)
                     return;
 
@@ -1194,7 +1196,14 @@ public sealed class Autopilot
             !control.OutOfSprint;
 
         // Swallowable prey is worth more alive, so toxins are for the ones that are too big or keep escaping
-        bool wantToxin = !bestSwallowable || now - huntStarted > 8;
+        // The slowing toxin does no damage: it is fired first at anything that is about to be chased, and again only once
+        // the prey is up to speed again
+        bool slowing = hasToxin && HasSlowingToxin(player.Get<SpeciesMember>());
+        bool preySlowed = best.Has<MicrobeTemporaryEffects>() &&
+            best.Get<MicrobeTemporaryEffects>().SpeedDebuffDuration > 0.5f;
+        bool wantToxin = slowing ?
+            !preySlowed && toxin > 0.4f && preyDistance is > 6 and < SlowingToxinRange :
+            !bestSwallowable || now - huntStarted > 8;
         if (hasToxin && wantToxin && toxin > 0.2f && preyDistance < ToxinRange && FacingTarget(player, here, aim) &&
             control.EmitToxin(ref organelles, storage, player))
         {
@@ -1202,10 +1211,11 @@ public sealed class Autopilot
         }
 
         // Engulf mode slows the cell to 59 % and costs ATP, so it is only switched on for the final metres
-        float reach = 5 + 1.3f * MathF.Sqrt(HexCount(player)) + 1.3f * MathF.Sqrt(HexCount(best));
+        // (measured in game: switching it on 13 units away let prey escape at 10 units again and again)
+        float reach = 1.5f + 1.2f * MathF.Sqrt(HexCount(player)) + 1.2f * MathF.Sqrt(HexCount(best));
         if (bestSwallowable && preyDistance < reach)
             StartEngulf(stage, ref control);
-        else if (preyDistance > reach * 1.4f || !bestSwallowable)
+        else if (preyDistance > reach * 1.3f || !bestSwallowable)
             StopEngulfIfOurs(stage);
 
         CurrentActivity = $"{(bestSwallowable ? "chasing" : "attacking")} " +
@@ -1463,6 +1473,15 @@ public sealed class Autopilot
 
         return eater.Get<Engulfer>().EngulfingSize >=
             target.Get<Engulfable>().AdjustedEngulfSize * Constants.ENGULF_SIZE_RATIO_REQ;
+    }
+
+    /// <summary>
+    ///   Whether the toxin of this species is macrolide, which slows cells down instead of hurting them
+    /// </summary>
+    private static bool HasSlowingToxin(SpeciesMember member)
+    {
+        return member.Species is MicrobeSpecies microbe && microbe.Organelles.Any(o =>
+            o.Definition.HasAgentVacuoleComponent && o.Upgrades?.UnlockedFeatures.Contains("macrolide") == true);
     }
 
     private static bool HasPilus(SpeciesMember member)
