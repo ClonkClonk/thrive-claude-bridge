@@ -25,7 +25,10 @@ public sealed class Autopilot
     private const float HuntRange = 130;
     private const float ToxinRange = 45;
     private const float ToxinSpeed = 25;
-    private const double HuntGiveUpSeconds = 25;
+    private const double HuntGiveUpSeconds = 15;
+    private const float FuelCloudRange = 60;
+    private const float FuelCloudMinimum = 15;
+    private const double FuelScanInterval = 0.4;
     private const double IgnorePreySeconds = 40;
     private const float ChunkEngulfDistance = 14;
     private const float HazardScanDistance = 60;
@@ -49,6 +52,8 @@ public sealed class Autopilot
     private readonly Dictionary<Compound, float> cloudSample = new();
     private readonly List<Vector3> hazards = new();
     private readonly List<(Vector3 Position, float Radius)> radiationSources = new();
+    private Vector3? fuelTarget;
+    private double nextFuelScan;
     private bool inH2S;
     private bool lastRevertOffered;
     private double lastH2STime = -100;
@@ -132,7 +137,7 @@ public sealed class Autopilot
     ///   In hunt mode clouds are only an emergency ration: below this glucose fill the cell gathers instead.
     ///   0 means strictly prey only.
     /// </summary>
-    public float HuntCloudsBelow { get; set; } = 0.25f;
+    public float HuntCloudsBelow { get; set; } = 0.5f;
 
     /// <summary>
     ///   Cells of other species swallowed since the mod started (for the journal)
@@ -377,7 +382,8 @@ public sealed class Autopilot
                 editorReadySince = now;
 
             // Never wait for fuel forever: after two minutes the editor is entered anyway
-            bool waitedTooLong = now - editorReadySince > 120;
+            // A hunter in poor waters rarely gets to refuel and starved while waiting, so it takes the chance at once
+            bool waitedTooLong = now - editorReadySince > 120 || Mode == "hunt";
             bool fuelled = glucoseFillNow >= 0.4f;
 
             if (InControl && AutoEnterEditor && !waitedTooLong && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
@@ -761,7 +767,7 @@ public sealed class Autopilot
     }
 
     private void Gather(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now,
-        bool useClouds = true)
+        bool useClouds = true, bool drift = false)
     {
         var storage = player.Get<CompoundStorage>().Compounds;
 
@@ -1015,6 +1021,14 @@ public sealed class Autopilot
             return;
         }
 
+        // Swimming doubles the energy use: a hunter that is low on fuel waits for prey to come close
+        if (drift)
+        {
+            control.MovementDirection = Vector3.Zero;
+            CurrentActivity = "lurking (saving fuel)";
+            return;
+        }
+
         Wander(ref control, here, now);
         CurrentActivity = "searching (nothing wanted nearby)";
     }
@@ -1056,6 +1070,12 @@ public sealed class Autopilot
         bool noToxicPrey = digestingToxins || (player.Has<Health>() &&
             player.Get<Health>().CurrentHealth < player.Get<Health>().MaxHealth * 0.75f);
 
+        // The less fuel is left, the shorter the chase may be. Fights with cells that cannot be swallowed only pay off
+        // with plenty of fuel and health
+        float range = glucoseFill > 0.6f ? HuntRange : glucoseFill > 0.35f ? 70 : 30;
+        bool fitToFight = glucoseFill > 0.5f && (!player.Has<Health>() ||
+            player.Get<Health>().CurrentHealth > player.Get<Health>().MaxHealth * 0.7f);
+
         bool found = false;
         Entity best = default;
         Vector3 bestPosition = default;
@@ -1076,7 +1096,7 @@ public sealed class Autopilot
                 }
 
                 float distance = (preyPosition.Position - here).Length();
-                if (distance > HuntRange || NearHazard(preyPosition.Position))
+                if (distance > range || NearHazard(preyPosition.Position))
                     return;
 
                 bool swallowable = canEngulfAtAll && !(noToxicPrey && IsToxic(member)) &&
@@ -1084,7 +1104,7 @@ public sealed class Autopilot
                     myEngulfer.CanEngulfObject(mySpecies, entity) == EngulfCheckResult.Ok;
 
                 // Weapons also work on cells that are too big to swallow, but not on ones that would swallow me
-                bool killable = (hasPilus || (hasToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
+                bool killable = fitToFight && distance < 60 && (hasPilus || (hasToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
                 if (!swallowable && !killable)
                     return;
 
@@ -1106,11 +1126,33 @@ public sealed class Autopilot
             });
 
         // When hungry, only prey that is practically in reach is worth more than food that cannot run away
-        bool closeEnough = found && (bestPosition - here).Length() < 25;
+        bool closeEnough = found && bestSwallowable && (bestPosition - here).Length() < 15;
         if (!found || (huntFallback && !closeEnough))
         {
             hasHuntTarget = false;
-            ForageRemains(stage, player, ref control, here, now, huntFallback);
+
+            if (huntFallback)
+            {
+                UpdateFuelTarget(stage.WorldSimulation.CloudSystem, player, here, now);
+                if (fuelTarget != null)
+                {
+                    StopEngulfIfOurs(stage);
+                    SwimTowards(ref control, here, fuelTarget.Value);
+                    CurrentActivity = $"refuelling at a glucose cloud {(fuelTarget.Value - here).Length():0} away";
+                    return;
+                }
+            }
+
+            if (found)
+            {
+                // No cloud in reach after all, so the prey is the best bet
+                huntFallback = false;
+            }
+        }
+
+        if (!found)
+        {
+            ForageRemains(stage, player, ref control, here, now, glucoseFill);
             return;
         }
 
@@ -1139,7 +1181,8 @@ public sealed class Autopilot
 
         float atpFill = storage.GetCompoundAmount(Compound.ATP) /
             Math.Max(0.01f, storage.GetCapacityForCompound(Compound.ATP));
-        control.Sprinting = preyDistance is > 6 and < 35 && atpFill > 0.5f && !control.OutOfSprint;
+        control.Sprinting = preyDistance is > 5 and < 18 && atpFill > 0.6f && glucoseFill > 0.25f &&
+            !control.OutOfSprint;
 
         // Swallowable prey is worth more alive, so toxins are for the ones that are too big or keep escaping
         bool wantToxin = !bestSwallowable || now - huntStarted > 8;
@@ -1164,14 +1207,65 @@ public sealed class Autopilot
     ///   No prey worth chasing: eat what dead cells left behind. Clouds only count in an emergency.
     /// </summary>
     private void ForageRemains(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now,
-        bool useClouds)
+        float glucoseFill)
     {
         WantedCompounds.Clear();
         WantedCompounds.UnionWith([Compound.Glucose, Compound.Ammonia, Compound.Phosphates]);
-        Gather(stage, player, ref control, here, now, useClouds);
-        CurrentActivity = useClouds ?
-            $"hungry, {CurrentActivity}" :
-            $"no prey in range, {CurrentActivity}";
+        Gather(stage, player, ref control, here, now, true, glucoseFill < 0.6f);
+        CurrentActivity = $"no prey in range, {CurrentActivity}";
+    }
+
+    /// <summary>
+    ///   Finds the glucose cloud that is most worth swimming to and sticks to it until it is used up. The coarse ring
+    ///   sampling in <see cref="Gather"/> moves along with the cell, which made hungry hunters zigzag past clouds.
+    /// </summary>
+    private void UpdateFuelTarget(CompoundCloudSystem clouds, Entity player, Vector3 here, double now)
+    {
+        if (now < nextFuelScan)
+            return;
+
+        nextFuelScan = now + FuelScanInterval;
+        bool avoidH2S = !HasHydrogenSulfideProtection(player);
+
+        float bestScore = 0;
+        if (fuelTarget != null)
+        {
+            bestScore = 1.3f * FuelScore(clouds, fuelTarget.Value, here, avoidH2S);
+            if (bestScore <= 0)
+                fuelTarget = null;
+        }
+
+        const float step = 5;
+        int steps = (int)(FuelCloudRange / step);
+        for (int x = -steps; x <= steps; ++x)
+        {
+            for (int z = -steps; z <= steps; ++z)
+            {
+                if (x * x + z * z > steps * steps)
+                    continue;
+
+                var point = here + new Vector3(x * step, 0, z * step);
+                float score = FuelScore(clouds, point, here, avoidH2S);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    fuelTarget = point;
+                }
+            }
+        }
+    }
+
+    private float FuelScore(CompoundCloudSystem clouds, Vector3 point, Vector3 here, bool avoidH2S)
+    {
+        cloudSample.Clear();
+        clouds.GetAllAvailableAt(point, cloudSample, true);
+        if (!cloudSample.TryGetValue(Compound.Glucose, out var amount) || amount < FuelCloudMinimum)
+            return 0;
+
+        if (avoidH2S && cloudSample.TryGetValue(Compound.Hydrogensulfide, out var poison) && poison > H2SAvoidDensity)
+            return 0;
+
+        return NearHazard(point) ? 0 : Math.Min(amount, 400) / (10 + (point - here).Length());
     }
 
     private void CountSwallowedPrey(ref Engulfer engulfer)
