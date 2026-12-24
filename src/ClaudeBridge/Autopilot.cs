@@ -21,6 +21,7 @@ public sealed class Autopilot
     private const float ArriveDistance = 4;
     private const float ThreatDistance = 45;
     private const float HunterThreatDistance = 30;
+    private const float HunterPilusDistance = 18;
     private const float HuntRange = 130;
     private const float ToxinRange = 45;
     private const float ToxinSpeed = 25;
@@ -1080,7 +1081,7 @@ public sealed class Autopilot
                     return;
 
                 float size = Math.Min(engulfable.AdjustedEngulfSize, 20);
-                float score = (swallowable ? 2 : 1) * (1 + size * 0.15f) / (1 + distance * 0.06f);
+                float score = (swallowable ? 2 : 1) * (HasPilus(member) ? 0.4f : 1) * (1 + size * 0.15f) / (1 + distance * 0.06f);
 
                 // Stay with a prey once chosen instead of zigzagging between two
                 if (hasHuntTarget && entity == huntTarget)
@@ -1309,8 +1310,13 @@ public sealed class Autopilot
                 // Big enough to engulf me, or armed with a pilus and close / in engulf mode (whirlpool cilia pull
                 // cells onto the pilus, which deals steady damage without ever engulfing)
                 bool canEngulf = CanSwallow(entity, player);
-                bool pilusThreat = !hunterHoldsGround && HasPilus(member) &&
-                    (distance < ThreatDistance || InEngulfMode(entity));
+                bool pilusThreat = HasPilus(member) && (distance < ThreatDistance || InEngulfMode(entity));
+
+                // One stab takes more than half the health of a small cell. A healthy hunter still goes for armed
+                // cells it can swallow, and only keeps its distance from the ones it cannot
+                if (pilusThreat && hunterHoldsGround)
+                    pilusThreat = distance < HunterPilusDistance && !CanSwallow(player, entity);
+
                 if (!canEngulf && !pilusThreat)
                     return;
 
