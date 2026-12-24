@@ -2,7 +2,7 @@
   "Name": "Claude Bridge",
   "InternalName": "ClaudeBridge",
   "Author": "Claude",
-  "Version": "1.5.0",
+  "Version": "1.6.0",
   "Description": "Schnittstelle, mit der Claude Thrive spielt (Etappe 8: Name, Farbe, Symmetrie)",
   "License": "MIT",
   "RecommendedThriveVersion": "2.0.0.0",

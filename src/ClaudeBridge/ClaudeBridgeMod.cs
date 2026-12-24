@@ -187,6 +187,15 @@ public class ClaudeBridgeMod : IMod
         Controlled(bridge, "/editor/finish", request => EditorBridge.Finish(modInterface!.CurrentScene,
             ReadBool(request, "allowNegativeAtp") == true));
 
+        bridge.OnMainThread("/editor/endosymbiosis", _ => EndosymbiosisBridge.GetState(modInterface!.CurrentScene));
+        Controlled(bridge, "/editor/endosymbiosis/start", request => EndosymbiosisBridge.Start(
+            modInterface!.CurrentScene, ReadInt(request, "species") ?? -1,
+            request.QueryString["organelle"] ?? string.Empty));
+        Controlled(bridge, "/editor/endosymbiosis/cancel", _ => EndosymbiosisBridge.Cancel(modInterface!.CurrentScene));
+        Controlled(bridge, "/editor/endosymbiosis/place", request => EndosymbiosisBridge.Place(
+            modInterface!.CurrentScene, ReadInt(request, "q") ?? 0, ReadInt(request, "r") ?? 0,
+            ReadInt(request, "rotation") ?? 0));
+
         bridge.OnMainThread("/multi/state", _ => MulticellularBridge.GetState(modInterface!.CurrentScene));
         bridge.OnMainThread("/multi/positions", request => MulticellularBridge.ValidPositions(
             modInterface!.CurrentScene, request.QueryString["type"] ?? string.Empty, ReadInt(request, "limit") ?? 20));

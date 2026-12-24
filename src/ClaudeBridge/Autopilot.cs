@@ -84,6 +84,8 @@ public sealed class Autopilot
     private double huntStarted;
     private bool huntFallback;
     private int lastEngulfedCount;
+    private double lastEjectTime = -100;
+    private bool digestingToxins;
 
     public bool InControl { get; private set; }
 
@@ -543,6 +545,8 @@ public sealed class Autopilot
         {
             resting = false;
         }
+
+        digestingToxins = HandleToxicMeals(stage, player, now);
 
         // Safety first: flee from anything that could engulf me, whatever the goal
         var threat = FindThreat(stage, player, here);
@@ -1048,6 +1052,10 @@ public sealed class Autopilot
         var myOrganelles = organelles;
         var myEngulfer = engulfer;
 
+        // One toxic meal at a time, and only when healthy
+        bool noToxicPrey = digestingToxins || (player.Has<Health>() &&
+            player.Get<Health>().CurrentHealth < player.Get<Health>().MaxHealth * 0.75f);
+
         bool found = false;
         Entity best = default;
         Vector3 bestPosition = default;
@@ -1071,7 +1079,7 @@ public sealed class Autopilot
                 if (distance > HuntRange || NearHazard(preyPosition.Position))
                     return;
 
-                bool swallowable = canEngulfAtAll &&
+                bool swallowable = canEngulfAtAll && !(noToxicPrey && IsToxic(member)) &&
                     myOrganelles.CanDigestObject(ref engulfable) == DigestCheckResult.Ok &&
                     myEngulfer.CanEngulfObject(mySpecies, entity) == EngulfCheckResult.Ok;
 
@@ -1356,6 +1364,46 @@ public sealed class Autopilot
         {
             return false;
         }
+    }
+
+    /// <summary>
+    ///   Cells with toxin organelles keep poisoning the predator that digests them
+    /// </summary>
+    private static bool IsToxic(SpeciesMember member)
+    {
+        return member.Species is MicrobeSpecies microbe &&
+            microbe.Organelles.Any(o => o.Definition.HasAgentVacuoleComponent);
+    }
+
+    /// <summary>
+    ///   Spits out swallowed cells when their toxins are about to kill me. Returns true while there is no room for
+    ///   another toxic meal.
+    /// </summary>
+    private bool HandleToxicMeals(MicrobeStage stage, Entity player, double now)
+    {
+        var engulfed = player.Get<Engulfer>().EngulfedObjects;
+        if (engulfed == null)
+            return false;
+
+        int toxicMeals = 0;
+        foreach (var entity in engulfed)
+        {
+            if (entity.IsAlive() && entity.Has<SpeciesMember>() && IsToxic(entity.Get<SpeciesMember>()))
+                ++toxicMeals;
+        }
+
+        if (toxicMeals < 1 || !player.Has<Health>())
+            return false;
+
+        var health = player.Get<Health>();
+        if (health.CurrentHealth < health.MaxHealth * 0.35f && now - lastEjectTime > 3)
+        {
+            lastEjectTime = now;
+            stage.GetNodeOrNull<PlayerMicrobeInput>("PlayerMicrobeInput")?.EjectAllEngulfed();
+            Log("eject", $"Spat out toxic prey at {health.CurrentHealth:0} health");
+        }
+
+        return true;
     }
 
     private static bool InEngulfMode(Entity entity)

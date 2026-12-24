@@ -523,7 +523,7 @@ public static class EditorBridge
             .FirstOrDefault(o => string.Equals(o.InternalName, name, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static CellEditorComponent? FindCellEditor(Node root)
+    internal static CellEditorComponent? FindCellEditor(Node root)
     {
         // The microbe editor has exactly one cell editor tab
         foreach (var child in root.GetChildren())
