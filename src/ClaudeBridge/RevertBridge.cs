@@ -6,7 +6,8 @@ using Godot;
 
 /// <summary>
 ///   The game's own "revert to editor?" prompt, shown after several deaths since the last editor. The bridge can
-///   only accept it while the game is actually showing it; it never loads saves by itself. Main thread only.
+///   only accept it while the game is actually showing it. Loading a named save is a separate, explicit request.
+///   Main thread only.
 /// </summary>
 public static class RevertBridge
 {
@@ -52,6 +53,18 @@ public static class RevertBridge
 
         method.Invoke(hud, Array.Empty<object>());
         return new { ok = true, loading = save };
+    }
+
+    /// <summary>
+    ///   Loads an existing save by its exact file name
+    /// </summary>
+    public static object Load(string name)
+    {
+        if (!SaveHelper.CreateListOfSaves().Contains(name))
+            return new { ok = false, error = "no save with that exact name (include .thrivesave)" };
+
+        SaveHelper.LoadSave(name);
+        return new { ok = true, loading = name };
     }
 
     private static object? Hud(Node? scene)

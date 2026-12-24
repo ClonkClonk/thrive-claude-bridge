@@ -133,6 +133,7 @@ public class ClaudeBridgeMod : IMod
         Controlled(bridge, "/extinction/move", request =>
             ExtinctionBridge.Move(modInterface!.CurrentScene, ReadInt(request, "patch") ?? -1));
         bridge.OnMainThread("/revert", _ => RevertBridge.State(modInterface!.CurrentScene));
+        Controlled(bridge, "/saves/load", request => RevertBridge.Load(request.QueryString["name"] ?? string.Empty));
         Controlled(bridge, "/revert/accept", _ => RevertBridge.Accept(modInterface!.CurrentScene));
         Controlled(bridge, "/goal", request => autopilot!.SetGoal(request.QueryString["mode"] ?? "idle",
             ReadCompounds(request.QueryString["compounds"]), ReadTarget(request)));

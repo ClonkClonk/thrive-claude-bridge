@@ -27,7 +27,10 @@ public sealed class Autopilot
     private const float ToxinSpeed = 25;
     private const double HuntGiveUpSeconds = 15;
     private const float FuelCloudRange = 60;
-    private const float FuelCloudMinimum = 15;
+    
+    // The cell only absorbs 0.0000125 of the cloud density per grid cell, so thinner clouds than this give back less
+    // glucose than swimming through them costs
+    private const float FuelCloudMinimum = 200;
     private const double FuelScanInterval = 0.4;
     private const double IgnorePreySeconds = 40;
     private const float ChunkEngulfDistance = 14;
@@ -382,8 +385,14 @@ public sealed class Autopilot
                 editorReadySince = now;
 
             // Never wait for fuel forever: after two minutes the editor is entered anyway
-            // A hunter in poor waters rarely gets to refuel and starved while waiting, so it takes the chance at once
-            bool waitedTooLong = now - editorReadySince > 120 || Mode == "hunt";
+            bool waitedTooLong = now - editorReadySince > (Mode == "hunt" ? 40 : 120);
+
+            // A hunter in poor waters starved while waiting to refuel, so it leaves as soon as that costs health
+            if (Mode == "hunt" && player.Has<Health>() &&
+                player.Get<Health>().CurrentHealth < player.Get<Health>().MaxHealth * 0.8f && glucoseFillNow < 0.05f)
+            {
+                waitedTooLong = true;
+            }
             bool fuelled = glucoseFillNow >= 0.4f;
 
             if (InControl && AutoEnterEditor && !waitedTooLong && atpFill < 0.6f && healthy && glucoseFillNow >= 0.1f)
@@ -1072,7 +1081,7 @@ public sealed class Autopilot
 
         // The less fuel is left, the shorter the chase may be. Fights with cells that cannot be swallowed only pay off
         // with plenty of fuel and health
-        float range = glucoseFill > 0.6f ? HuntRange : glucoseFill > 0.35f ? 70 : 30;
+        float range = glucoseFill > 0.5f ? HuntRange : glucoseFill > 0.2f ? 85 : 50;
         bool fitToFight = glucoseFill > 0.5f && (!player.Has<Health>() ||
             player.Get<Health>().CurrentHealth > player.Get<Health>().MaxHealth * 0.7f);
 
@@ -1126,7 +1135,7 @@ public sealed class Autopilot
             });
 
         // When hungry, only prey that is practically in reach is worth more than food that cannot run away
-        bool closeEnough = found && bestSwallowable && (bestPosition - here).Length() < 15;
+        bool closeEnough = found && bestSwallowable && (bestPosition - here).Length() < 20;
         if (!found || (huntFallback && !closeEnough))
         {
             hasHuntTarget = false;
@@ -1211,7 +1220,10 @@ public sealed class Autopilot
     {
         WantedCompounds.Clear();
         WantedCompounds.UnionWith([Compound.Glucose, Compound.Ammonia, Compound.Phosphates]);
-        Gather(stage, player, ref control, here, now, true, glucoseFill < 0.6f);
+
+        // Swimming after ammonia and phosphates starved low hunters. They keep looking for prey while there is fuel
+        // for it and only wait on the last reserve
+        Gather(stage, player, ref control, here, now, glucoseFill > 0.5f, glucoseFill is < 0.12f and > 0.01f);
         CurrentActivity = $"no prey in range, {CurrentActivity}";
     }
 
@@ -1265,7 +1277,12 @@ public sealed class Autopilot
         if (avoidH2S && cloudSample.TryGetValue(Compound.Hydrogensulfide, out var poison) && poison > H2SAvoidDensity)
             return 0;
 
-        return NearHazard(point) ? 0 : Math.Min(amount, 400) / (10 + (point - here).Length());
+        // A trip has to bring in clearly more than the swim costs
+        float distance = (point - here).Length();
+        if (amount < FuelCloudMinimum + distance * 3)
+            return 0;
+
+        return NearHazard(point) ? 0 : Math.Min(amount, 4000) / (15 + distance);
     }
 
     private void CountSwallowedPrey(ref Engulfer engulfer)
@@ -1379,7 +1396,8 @@ public sealed class Autopilot
         {
             float angle = (float)(random.NextDouble() * Mathf.Tau);
             wanderDirection = new Vector3(Mathf.Sin(angle), 0, -Mathf.Cos(angle));
-            wanderUntil = now + 4 + random.NextDouble() * 4;
+            // Hunters keep a straight course, turning on the spot only searches the same water again
+            wanderUntil = now + (Mode == "hunt" ? 15 : 4) + random.NextDouble() * 4;
         }
 
         SwimTowards(ref control, here, here + wanderDirection * 30);

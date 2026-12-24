@@ -35,6 +35,7 @@ Editor (Mikroben):
 | `/editor/membrane?membrane=…` | Membran wechseln |
 | `/editor/patches`, `/editor/migrate?patch=ID` | Erreichbare Patches mit Stoffwerten, Umzug |
 | `/editor/undo`, `/editor/redo` | Rückgängig, wiederholen |
+| `/saves/load?name=DATEI.thrivesave` | Vorhandenen Spielstand laden |
 | `/editor/finish` | Editor verlassen (`allowNegativeAtp=true` nur bewusst) |
 
 Der Autopilot flieht immer vor Zellen, die groß genug sind, um mich zu fressen. Der MCP-Server in `mcp/` macht daraus Werkzeuge für Claude.
