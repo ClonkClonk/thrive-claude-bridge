@@ -22,12 +22,16 @@ public sealed class Autopilot
     private const float ThreatDistance = 45;
     private const float HunterThreatDistance = 30;
     private const float HunterPilusDistance = 18;
+    private const float HunterCalmDistance = 14;
+
+    // Cells that cannot be swallowed only give scraps, so they are not worth a long swim
+    private const float AttackDistance = 25;
     private const float HuntRange = 130;
     private const float ToxinRange = 45;
     private const float SlowingToxinRange = 30;
     private const float ToxinSpeed = 25;
     private const double HuntGiveUpSeconds = 15;
-    private const float FuelCloudRange = 60;
+    private const float FuelCloudRange = 45;
     
     // The cell only absorbs 0.0000125 of the cloud density per grid cell, so thinner clouds than this give back less
     // glucose than swimming through them costs
@@ -158,7 +162,7 @@ public sealed class Autopilot
     ///   In hunt mode clouds are only an emergency ration: below this glucose fill the cell gathers instead.
     ///   0 means strictly prey only.
     /// </summary>
-    public float HuntCloudsBelow { get; set; } = 0.5f;
+    public float HuntCloudsBelow { get; set; } = 0.2f;
 
     /// <summary>
     ///   Cells of other species swallowed since the mod started (for the journal)
@@ -1134,7 +1138,7 @@ public sealed class Autopilot
                     myEngulfer.CanEngulfObject(mySpecies, entity) == EngulfCheckResult.Ok;
 
                 // Weapons also work on cells that are too big to swallow, but not on ones that would swallow me
-                bool killable = fitToFight && distance < 60 && (hasPilus || (killingToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
+                bool killable = fitToFight && distance < AttackDistance && (hasPilus || (killingToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
                 if (!swallowable && !killable)
                     return;
 
@@ -1466,6 +1470,14 @@ public sealed class Autopilot
                 if (pilusThreat && hunterHoldsGround)
                     pilusThreat = distance < HunterPilusDistance && !CanSwallow(player, entity);
 
+                // Most big cells just drift past. Running from all of them emptied the tank of a hunter without prey,
+                // so it only yields early to one that is coming for it
+                if (hunting && canEngulf && !pilusThreat && distance > HunterCalmDistance &&
+                    !InEngulfMode(entity) && !IsApproaching(entity, here - otherPosition.Position))
+                {
+                    return;
+                }
+
                 if (!canEngulf && !pilusThreat)
                     return;
 
@@ -1501,6 +1513,17 @@ public sealed class Autopilot
     {
         return member.Species is MicrobeSpecies microbe && microbe.Organelles.Any(o =>
             o.Definition.HasAgentVacuoleComponent && o.Upgrades?.UnlockedFeatures.Contains("macrolide") == true);
+    }
+
+    private static bool IsApproaching(Entity entity, Vector3 towardsMe)
+    {
+        if (!entity.Has<Physics>())
+            return true;
+
+        var velocity = entity.Get<Physics>().Velocity;
+        velocity.Y = 0;
+        towardsMe.Y = 0;
+        return velocity.Length() > 3 && velocity.Normalized().Dot(towardsMe.Normalized()) > 0.85f;
     }
 
     private static bool HasPilus(SpeciesMember member)
