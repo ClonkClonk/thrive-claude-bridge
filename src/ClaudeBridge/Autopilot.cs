@@ -27,6 +27,11 @@ public sealed class Autopilot
     // Cells that cannot be swallowed only give scraps, so they are not worth a long swim
     private const float AttackDistance = 25;
     private const float HuntRange = 130;
+
+    /// <summary>
+    ///   How far a hunter with an almost empty tank still goes for prey
+    /// </summary>
+    private const float LowFuelHuntRange = 85;
     private const float ToxinRange = 45;
     private const float SlowingToxinRange = 30;
     private const float ToxinSpeed = 25;
@@ -165,6 +170,11 @@ public sealed class Autopilot
     public float HuntCloudsBelow { get; set; } = 0.2f;
 
     /// <summary>
+    ///   Why the cells around me are or are not prey, counted in the last hunting step
+    /// </summary>
+    public string PreyInView { get; private set; } = string.Empty;
+
+    /// <summary>
     ///   Cells of other species swallowed since the mod started (for the journal)
     /// </summary>
     public int PreySwallowed { get; private set; }
@@ -191,6 +201,7 @@ public sealed class Autopilot
             chunksTargeted = ChunksTargeted,
             siderophoresFired = SiderophoresFired,
             preySwallowed = PreySwallowed,
+            preyInView = PreyInView,
             toxinsFired = ToxinsFired,
             restCount = RestCount,
             detours = DetourCount,
@@ -1102,13 +1113,21 @@ public sealed class Autopilot
 
         // One toxic meal at a time, and only when healthy
         bool noToxicPrey = digestingToxins || (player.Has<Health>() &&
-            player.Get<Health>().CurrentHealth < player.Get<Health>().MaxHealth * 0.75f);
+            player.Get<Health>().CurrentHealth < player.Get<Health>().MaxHealth * 0.5f);
 
-        // The less fuel is left, the shorter the chase may be. Fights with cells that cannot be swallowed only pay off
-        // with plenty of fuel and health
-        float range = glucoseFill > 0.5f ? HuntRange : glucoseFill > 0.2f ? 85 : 50;
+        // Prey is the only real fuel of a hunter, so it is worth the full distance even with a half empty tank. Only
+        // the last reserve calls for shorter chases. Fights with cells that cannot be swallowed only pay off with
+        // plenty of fuel and health
+        float range = glucoseFill > 0.1f ? HuntRange : LowFuelHuntRange;
         bool fitToFight = glucoseFill > 0.5f && (!player.Has<Health>() ||
             player.Get<Health>().CurrentHealth > player.Get<Health>().MaxHealth * 0.7f);
+
+        int preyTooFar = 0;
+        int preyNearHazard = 0;
+        int preyToxic = 0;
+        int preyIndigestible = 0;
+        int preyTooBig = 0;
+        int preyGood = 0;
 
         bool found = false;
         Entity best = default;
@@ -1130,12 +1149,36 @@ public sealed class Autopilot
                 }
 
                 float distance = (preyPosition.Position - here).Length();
-                if (distance > range || NearHazard(preyPosition.Position))
+                if (distance > range)
+                {
+                    ++preyTooFar;
                     return;
+                }
 
-                bool swallowable = canEngulfAtAll && !(noToxicPrey && IsToxic(member)) &&
-                    myOrganelles.CanDigestObject(ref engulfable) == DigestCheckResult.Ok &&
-                    myEngulfer.CanEngulfObject(mySpecies, entity) == EngulfCheckResult.Ok;
+                if (NearHazard(preyPosition.Position))
+                {
+                    ++preyNearHazard;
+                    return;
+                }
+
+                bool swallowable = false;
+                if (noToxicPrey && IsToxic(member))
+                {
+                    ++preyToxic;
+                }
+                else if (myOrganelles.CanDigestObject(ref engulfable) != DigestCheckResult.Ok)
+                {
+                    ++preyIndigestible;
+                }
+                else if (myEngulfer.CanEngulfObject(mySpecies, entity) != EngulfCheckResult.Ok)
+                {
+                    ++preyTooBig;
+                }
+                else
+                {
+                    swallowable = canEngulfAtAll;
+                    ++preyGood;
+                }
 
                 // Weapons also work on cells that are too big to swallow, but not on ones that would swallow me
                 bool killable = fitToFight && distance < AttackDistance && (hasPilus || (killingToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
@@ -1158,6 +1201,9 @@ public sealed class Autopilot
                     bestSwallowable = swallowable;
                 }
             });
+
+        PreyInView = $"good {preyGood}, too big {preyTooBig}, indigestible {preyIndigestible}, toxic {preyToxic}, " +
+            $"near hazard {preyNearHazard}, too far {preyTooFar}";
 
         // When hungry, only prey that is practically in reach is worth more than food that cannot run away
         bool closeEnough = found && bestSwallowable && (bestPosition - here).Length() < 20;
