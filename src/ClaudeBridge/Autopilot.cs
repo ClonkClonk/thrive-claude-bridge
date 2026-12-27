@@ -38,6 +38,10 @@ public sealed class Autopilot
     private const float HazardScanDistance = 60;
     private const float RadiationMargin = 8;
     private const float HazardFleeDistance = 16;
+
+    // Even a slow cell covers more than this in the time, unless something is in the way
+    private const float StuckDistance = 3;
+    private const double StuckCheckSeconds = 1.5;
     private const float HazardCloudClearance = 12;
     private const float H2SAvoidDensity = 50;
     private const float IronChunkRange = 220;
@@ -79,6 +83,16 @@ public sealed class Autopilot
     private bool resting;
     private bool weBinding;
     private bool waitingToEnterEditor;
+
+    private double steerTime;
+    private double lastSwimTime = -100;
+    private double stuckCheckTime;
+    private Vector3 stuckCheckPosition;
+    private double detourStart;
+    private double detourUntil = -100;
+    private int detourSide = 1;
+    private int detourAttempts;
+    private Vector3 detourDirection;
     private bool fuelGatheringBeforeEditor;
     private float healthAtLastCheck = float.MaxValue;
     private int lastColonySize = 1;
@@ -128,6 +142,9 @@ public sealed class Autopilot
     /// <summary>
     ///   Go into the editor as soon as reproduction is complete (the world is frozen there)
     /// </summary>
+    /// <summary>How often the cell had to swim around an obstacle</summary>
+    public int DetourCount { get; private set; }
+
     public bool AutoEnterEditor { get; set; } = true;
 
     /// <summary>
@@ -172,6 +189,7 @@ public sealed class Autopilot
             preySwallowed = PreySwallowed,
             toxinsFired = ToxinsFired,
             restCount = RestCount,
+            detours = DetourCount,
             reproductionProgress = reproductionSamples.Count > 0 ? Math.Round(reproductionSamples[^1].Progress, 2) : (double?)null,
             editorEtaSeconds = EditorEtaSeconds(),
             resting,
@@ -513,6 +531,7 @@ public sealed class Autopilot
         ref var control = ref player.Get<MicrobeControl>();
         var here = position.Position;
         control.Sprinting = false;
+        steerTime = now;
 
         // Remember vitals so a death can be explained afterwards
         var bag = player.Get<CompoundStorage>().Compounds;
@@ -1667,8 +1686,71 @@ public sealed class Autopilot
     private void SwimTowards(ref MicrobeControl control, Vector3 here, Vector3 target)
     {
         target.Y = here.Y;
-        control.LookAtPoint = target;
+        control.LookAtPoint = AvoidObstacle(here, target);
         control.MovementDirection = Forward;
+    }
+
+    /// <summary>
+    ///   Rocks are not sensed, but a cell that swims without getting anywhere is pushing against one. It then swims
+    ///   around: first sideways and slightly back, then diagonally past it, wider with each failed attempt.
+    /// </summary>
+    private Vector3 AvoidObstacle(Vector3 here, Vector3 target)
+    {
+        double now = steerTime;
+        var direction = target - here;
+        float distance = direction.Length();
+        if (distance < 0.01f)
+            return target;
+
+        // Resting or a pause in between makes the last position meaningless
+        if (now - lastSwimTime > 0.5)
+        {
+            stuckCheckTime = now;
+            stuckCheckPosition = here;
+        }
+
+        lastSwimTime = now;
+
+        if (now >= detourUntil)
+        {
+            if (now - stuckCheckTime >= StuckCheckSeconds)
+            {
+                // Right at the target (prey, cloud) standing still is normal
+                bool stuck = (here - stuckCheckPosition).Length() < StuckDistance && distance > 6 &&
+                    !weEngulfing;
+                stuckCheckTime = now;
+                stuckCheckPosition = here;
+
+                if (stuck)
+                {
+                    if (now - detourUntil > 8)
+                    {
+                        detourAttempts = 0;
+                        detourSide = random.Next(2) == 0 ? 1 : -1;
+                    }
+                    else if (++detourAttempts % 2 == 0)
+                    {
+                        detourSide = -detourSide;
+                    }
+
+                    detourStart = now;
+                    detourUntil = now + 2.5 + Math.Min(detourAttempts, 4);
+                    detourDirection = direction / distance;
+                    ++DetourCount;
+                    Log("stuck", $"No headway, swimming around an obstacle (attempt {detourAttempts + 1})");
+                }
+            }
+        }
+
+        if (now >= detourUntil)
+            return target;
+
+        // The side is kept relative to the direction in which the cell got stuck
+        bool backingOff = now - detourStart < (detourUntil - detourStart) * 0.45;
+        float angle = detourSide * (backingOff ? 1.95f : 1.0f);
+        stuckCheckTime = now;
+        stuckCheckPosition = here;
+        return here + detourDirection.Rotated(Vector3.Up, angle) * 30;
     }
 
     private void StartEngulf(MicrobeStage stage, ref MicrobeControl control)
