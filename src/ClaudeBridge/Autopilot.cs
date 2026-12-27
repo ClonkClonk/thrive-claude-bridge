@@ -26,12 +26,19 @@ public sealed class Autopilot
 
     // Cells that cannot be swallowed only give scraps, so they are not worth a long swim
     private const float AttackDistance = 25;
-    private const float HuntRange = 130;
 
     /// <summary>
     ///   How far a hunter with an almost empty tank still goes for prey
     /// </summary>
-    private const float LowFuelHuntRange = 85;
+    private const float LowFuelHuntRange = 130;
+
+    // A cell with killing toxin shoots from here instead of ramming its prey
+    private const float ShootingDistance = 20;
+
+    // What one full shot of killing toxin does before the resistance of the membrane
+    private const float ToxinShotDamage = 38;
+    private const float LootRadius = 35;
+    private const double LootSeconds = 8;
     private const float ToxinRange = 45;
     private const float SlowingToxinRange = 30;
     private const float ToxinSpeed = 25;
@@ -114,6 +121,12 @@ public sealed class Autopilot
     private Entity huntTarget;
     private bool hasHuntTarget;
     private double huntStarted;
+    private double huntPatience;
+    private Entity shotTarget;
+    private bool hasShotTarget;
+    private Vector3 shotTargetPosition;
+    private Vector3 lootPosition;
+    private double lootUntil;
     private bool huntFallback;
     private int lastEngulfedCount;
     private double lastEjectTime = -100;
@@ -170,6 +183,18 @@ public sealed class Autopilot
     public float HuntCloudsBelow { get; set; } = 0.2f;
 
     /// <summary>
+    ///   How far a hunter looks for cells it can swallow. Cells exist up to about 350 away.
+    /// </summary>
+    public float HuntRange { get; set; } = 250;
+
+    /// <summary>
+    ///   How far a hunter with killing toxin goes for cells that it cannot swallow whole
+    /// </summary>
+    public float ShootRange { get; set; } = 90;
+
+    public int PreyKilled { get; private set; }
+
+    /// <summary>
     ///   Why the cells around me are or are not prey, counted in the last hunting step
     /// </summary>
     public string PreyInView { get; private set; } = string.Empty;
@@ -201,6 +226,7 @@ public sealed class Autopilot
             chunksTargeted = ChunksTargeted,
             siderophoresFired = SiderophoresFired,
             preySwallowed = PreySwallowed,
+            preyKilled = PreyKilled,
             preyInView = PreyInView,
             toxinsFired = ToxinsFired,
             restCount = RestCount,
@@ -216,6 +242,8 @@ public sealed class Autopilot
                 autoEnterEditor = AutoEnterEditor,
                 pauseOnDeath = PauseOnDeath,
                 huntCloudsBelow = HuntCloudsBelow,
+                huntRange = HuntRange,
+                shootRange = ShootRange,
                 checkpointSeconds = CheckpointSeconds,
             },
             pausedByClaude = pausedByUs && IsPaused(),
@@ -1107,6 +1135,9 @@ public sealed class Autopilot
         float toxin = storage.GetCompoundAmount(Compound.Oxytoxy);
         bool killingToxin = hasToxin && !HasSlowingToxin(player.Get<SpeciesMember>());
 
+        if (EatLoot(stage, player, ref control, here, now))
+            return;
+
         // ref locals cannot be captured by the query below
         var myOrganelles = organelles;
         var myEngulfer = engulfer;
@@ -1128,6 +1159,9 @@ public sealed class Autopilot
         int preyIndigestible = 0;
         int preyTooBig = 0;
         int preyGood = 0;
+
+        bool healthyEnoughToShoot = !player.Has<Health>() ||
+            player.Get<Health>().CurrentHealth > player.Get<Health>().MaxHealth * 0.4f;
 
         bool found = false;
         Entity best = default;
@@ -1181,12 +1215,30 @@ public sealed class Autopilot
                 }
 
                 // Weapons also work on cells that are too big to swallow, but not on ones that would swallow me
-                bool killable = fitToFight && distance < AttackDistance && (hasPilus || (killingToxin && toxin > 0.2f)) && !CanSwallow(entity, player);
+                // Killing toxin works from a safe distance: it only needs enough of it for a kill
+                bool killable;
+                if (killingToxin)
+                {
+                    bool engaged = hasHuntTarget && entity == huntTarget;
+                    killable = healthyEnoughToShoot && distance < ShootRange && toxin > (engaged ? 0.2f : 1.5f) &&
+                        !CanSwallow(entity, player);
+                }
+                else
+                {
+                    killable = fitToFight && distance < AttackDistance && hasPilus && !CanSwallow(entity, player);
+                }
+
                 if (!swallowable && !killable)
                     return;
 
                 float size = Math.Min(engulfable.AdjustedEngulfSize, 20);
-                float score = (swallowable ? 2 : 1) * (HasPilus(member) ? 0.4f : 1) * (1 + size * 0.15f) / (1 + distance * 0.06f);
+                float worth = swallowable ? 2 : 1;
+                if (!swallowable && killingToxin)
+                    worth = 1.6f / ShotsToKill(entity) * (IsToxic(member) ? 0.6f : 1);
+
+                // From a distance a pilus is no danger
+                float danger = HasPilus(member) && (swallowable || !killingToxin) ? 0.4f : 1;
+                float score = worth * danger * (1 + size * 0.15f) / (1 + distance * 0.06f);
 
                 // Stay with a prey once chosen instead of zigzagging between two
                 if (hasHuntTarget && entity == huntTarget)
@@ -1206,7 +1258,8 @@ public sealed class Autopilot
             $"near hazard {preyNearHazard}, too far {preyTooFar}";
 
         // When hungry, only prey that is practically in reach is worth more than food that cannot run away
-        bool closeEnough = found && bestSwallowable && (bestPosition - here).Length() < 20;
+        bool closeEnough = found &&
+            (bestPosition - here).Length() < (bestSwallowable ? 20 : killingToxin ? ShootingDistance * 1.5f : 0);
         if (!found || (huntFallback && !closeEnough))
         {
             hasHuntTarget = false;
@@ -1241,8 +1294,9 @@ public sealed class Autopilot
             hasHuntTarget = true;
             huntTarget = best;
             huntStarted = now;
+            huntPatience = HuntGiveUpSeconds + (bestPosition - here).Length() / 12;
         }
-        else if (now - huntStarted > HuntGiveUpSeconds)
+        else if (now - huntStarted > huntPatience)
         {
             // Too fast for me: leave it alone for a while instead of burning all ATP behind it
             ignoredPrey[best] = now + IgnorePreySeconds;
@@ -1257,7 +1311,15 @@ public sealed class Autopilot
         var velocity = best.Has<Physics>() ? best.Get<Physics>().Velocity : Vector3.Zero;
         velocity.Y = 0;
         var aim = bestPosition + velocity * Math.Min(preyDistance / ToxinSpeed, 1.5f);
-        SwimTowards(ref control, here, aim);
+        if (killingToxin && !bestSwallowable && preyDistance < ShootingDistance)
+        {
+            control.MovementDirection = Vector3.Zero;
+            control.LookAtPoint = aim;
+        }
+        else
+        {
+            SwimTowards(ref control, here, aim);
+        }
 
         float atpFill = storage.GetCompoundAmount(Compound.ATP) /
             Math.Max(0.01f, storage.GetCapacityForCompound(Compound.ATP));
@@ -1277,7 +1339,15 @@ public sealed class Autopilot
             control.EmitToxin(ref organelles, storage, player))
         {
             ++ToxinsFired;
+            if (killingToxin)
+            {
+                hasShotTarget = true;
+                shotTarget = best;
+            }
         }
+
+        if (hasShotTarget && shotTarget == best)
+            shotTargetPosition = bestPosition;
 
         // Engulf mode slows the cell to 59 % and costs ATP, so it is only switched on for the final metres
         // (measured in game: switching it on 13 units away let prey escape at 10 units again and again)
@@ -1289,6 +1359,105 @@ public sealed class Autopilot
 
         CurrentActivity = $"{(bestSwallowable ? "chasing" : "attacking")} " +
             $"{best.Get<SpeciesMember>().Species.FormattedName} at {preyDistance:0}";
+    }
+
+    /// <summary>
+    ///   Shots of killing toxin that this cell can take, at least one
+    /// </summary>
+    private static float ShotsToKill(Entity entity)
+    {
+        if (!entity.Has<Health>())
+            return 1;
+
+        float toughness = entity.Get<Health>().CurrentHealth;
+        if (entity.Has<CellProperties>())
+            toughness *= entity.Get<CellProperties>().MembraneType.ToxinResistance;
+
+        return Math.Max(1, MathF.Ceiling(toughness / ToxinShotDamage));
+    }
+
+    /// <summary>
+    ///   Notices when a cell that I shot has died and swallows its pieces before the next hunt starts. Returns true
+    ///   while there is something to do here.
+    /// </summary>
+    private bool EatLoot(MicrobeStage stage, Entity player, ref MicrobeControl control, Vector3 here, double now)
+    {
+        if (hasShotTarget && (!shotTarget.IsAlive() ||
+                (shotTarget.Has<Health>() && shotTarget.Get<Health>().Dead)))
+        {
+            hasShotTarget = false;
+
+            // Further away it was not my shot but the game removing a distant cell
+            if ((shotTargetPosition - here).Length() < ToxinRange * 1.5f)
+            {
+                ++PreyKilled;
+                Log("prey", $"Killed a cell with toxin (total {PreyKilled})");
+                lootPosition = shotTargetPosition;
+                lootUntil = now + LootSeconds;
+            }
+        }
+
+        if (now > lootUntil)
+            return false;
+
+        ref var engulfer = ref player.Get<Engulfer>();
+        ref var organelles = ref player.Get<OrganelleContainer>();
+        var myEngulfer = engulfer;
+        var myOrganelles = organelles;
+        uint mySpecies = player.Get<SpeciesMember>().ID;
+        var center = lootPosition;
+
+        Vector3? nearest = null;
+        float nearestDistance = float.MaxValue;
+        stage.WorldSimulation.EntitySystem.Query(
+            new QueryDescription().WithAll<WorldPosition, Engulfable, CompoundStorage>()
+                .WithNone<SpeciesMember, DamageOnTouch>(),
+            (Entity entity, ref WorldPosition position, ref Engulfable engulfable, ref CompoundStorage _) =>
+            {
+                float distance = (position.Position - here).Length();
+                if (distance > nearestDistance || (position.Position - center).Length() > LootRadius ||
+                    engulfable.PhagocytosisStep != PhagocytosisPhase.None || NearHazard(position.Position))
+                {
+                    return;
+                }
+
+                if (myOrganelles.CanDigestObject(ref engulfable) != DigestCheckResult.Ok ||
+                    myEngulfer.CanEngulfObject(mySpecies, entity) != EngulfCheckResult.Ok)
+                {
+                    return;
+                }
+
+                nearest = position.Position;
+                nearestDistance = distance;
+            });
+
+        if (nearest == null)
+        {
+            // The pieces take a moment to appear
+            if (now > lootUntil - LootSeconds + 2.5)
+            {
+                lootUntil = 0;
+                StopEngulfIfOurs(stage);
+                return false;
+            }
+
+            SwimTowards(ref control, here, lootPosition);
+            CurrentActivity = "swimming to my kill";
+            return true;
+        }
+
+        SwimTowards(ref control, here, nearest.Value);
+        if (nearestDistance < ChunkEngulfDistance)
+        {
+            StartEngulf(stage, ref control);
+        }
+        else
+        {
+            StopEngulfIfOurs(stage);
+        }
+
+        CurrentActivity = $"eating my kill, next piece at {nearestDistance:0}";
+        return true;
     }
 
     /// <summary>

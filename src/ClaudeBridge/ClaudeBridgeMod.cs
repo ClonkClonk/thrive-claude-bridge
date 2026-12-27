@@ -237,6 +237,8 @@ public class ClaudeBridgeMod : IMod
                 pilot.HuntCloudsBelow = Math.Clamp(cloudsBelow, 0, 1);
             }
 
+            pilot.HuntRange = Math.Clamp(ReadInt(request, "huntRange") ?? (int)pilot.HuntRange, 20, 400);
+            pilot.ShootRange = Math.Clamp(ReadInt(request, "shootRange") ?? (int)pilot.ShootRange, 0, 400);
             pilot.ColonyTarget = Math.Clamp(ReadInt(request, "colonyTarget") ?? pilot.ColonyTarget, 2, 30);
             if (double.TryParse(request.QueryString["checkpointSeconds"], NumberStyles.Float,
                     CultureInfo.InvariantCulture, out var seconds))
